@@ -19,6 +19,7 @@ public struct LadderFilter {
     private var cachedCutoff: Float = -1
     private var cachedResonance: Float = -1
     private var cachedRate: Float = -1
+    public var resonanceCompensation: Float = 0.0
 
     public mutating func reset() {
         z1 = 0
@@ -58,7 +59,10 @@ public struct LadderFilter {
         }
 
         let driveGain = 1 + min(1, max(0, drive)) * 8
-        let xin = AudioMath.fastTanh(input * driveGain)
+        let compGain: Float = resonanceCompensation > 0
+            ? (1.0 + min(1.0, max(0.0, resonanceCompensation)) * k * 0.45)
+            : 1.0
+        let xin = AudioMath.fastTanh(input * driveGain * compGain)
         let g = G
         let G2 = g * g
         let G3 = G2 * g

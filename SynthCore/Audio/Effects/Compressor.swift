@@ -64,7 +64,7 @@ public final class Compressor {
 
     /// Optional post-CleanBus bus-glue profile (SYNT_68). 2:1, ~20 ms attack, auto-release.
     public func configureBusGlueProfile() {
-        threshold = -18.0
+        threshold = -21.0
         ratio = 2.0
         attack = 0.020
         release = 0.150

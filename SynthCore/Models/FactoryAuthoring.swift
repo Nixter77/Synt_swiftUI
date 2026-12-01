@@ -1576,6 +1576,7 @@ extension FactoryAuthoring {
         Pass(name: "bassLeadMotionDepthStagger") { bassLeadMotionDepthStagger(&$0, index: $1.index, salt: $1.salt) },
         Pass(name: "dynamics") { dynamics(&$0, index: $1.index, salt: $1.salt) },
         Pass(name: "enginePolish") { enginePolish(&$0, index: $1.index, salt: $1.salt) },
+        Pass(name: "studioQualityUpgrade") { studioQualityUpgrade(&$0, index: $1.index, salt: $1.salt) },
         Pass(name: "macroSeeding") { macroSeeding(&$0, index: $1.index, salt: $1.salt) },
     ]
 
@@ -1601,6 +1602,67 @@ extension FactoryAuthoring {
         if (p.category == .bass || p.category == .brass || p.category == .keys)
             && !has(p, softWords) && p.attack <= 0.030 && (i + salt) % 4 == 0 {
             p.busGlueEnabled = true
+        }
+    }
+
+    private static let airCharacterWords: [String] = [
+        "crystal", "glass", "air", "shimmer", "bell", "choir", "glimmer",
+        "spark", "harp", "vibes", "harpsi", "flute", "whistle",
+        "high ensemble", "breathing", "cathedral", "star", "celestial", "ice"
+    ]
+
+    /// Upgrades factory presets to leverage ladder bass compensation, studio reverb pre-delay/modulation,
+    /// tape delay modulation, and silky `.air` character (strictly preserving `.warm` floors & `.fx` dynamics invariants).
+    static func studioQualityUpgrade(_ p: inout SynthPreset, index i: Int, salt: Int) {
+        guard !["Init", "Default", "Template"].contains(p.name) else { return }
+
+        let usesLadder = p.filterType == .ladder || (p.filter2Routing != .off && p.filter2Type == .ladder)
+        if usesLadder && p.filterResonance >= 0.15 && p.filterResonanceComp == 0 {
+            switch p.category {
+            case .bass: p.filterResonanceComp = 0.40
+            case .lead, .brass: p.filterResonanceComp = 0.30
+            case .pad, .strings, .keys, .pluck, .arp: p.filterResonanceComp = 0.24
+            case .fx: p.filterResonanceComp = 0.20
+            }
+        }
+
+        if p.dspReverbEnabled && p.reverbMix > 0.02 {
+            if p.reverbModulation == 0 {
+                switch p.category {
+                case .pad, .strings: p.reverbModulation = 0.48
+                case .keys, .pluck: p.reverbModulation = 0.34
+                case .lead, .brass: p.reverbModulation = 0.28
+                case .arp: p.reverbModulation = 0.22
+                case .fx: p.reverbModulation = 0.55
+                case .bass: p.reverbModulation = 0.15
+                }
+            }
+            if p.reverbPreDelayMs == 0 {
+                switch p.category {
+                case .pluck, .keys: p.reverbPreDelayMs = 18
+                case .lead, .brass: p.reverbPreDelayMs = 22
+                case .arp: p.reverbPreDelayMs = 14
+                case .pad, .strings: p.reverbPreDelayMs = 26
+                case .fx: p.reverbPreDelayMs = 32
+                case .bass: break
+                }
+            }
+        }
+
+        if p.delayMix >= 0.05 && p.delayModulation == 0 {
+            switch p.category {
+            case .pad, .strings: p.delayModulation = 0.38
+            case .keys, .pluck, .lead, .brass: p.delayModulation = 0.26
+            case .arp: p.delayModulation = 0.18
+            case .fx: p.delayModulation = 0.45
+            case .bass: break
+            }
+        }
+
+        if p.character != .warm,
+           [.keys, .pluck, .strings, .pad, .lead, .arp].contains(p.category),
+           has(p, airCharacterWords) {
+            p.character = .air
         }
     }
 

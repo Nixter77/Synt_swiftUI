@@ -284,20 +284,24 @@ public extension AudioEngine {
         if velToEnvAmt != 0 {
             envAmt *= max(0.0, 1.0 + (velocity - 1.0) * velToEnvAmt)
         }
+        var octaves: Float = 0
         if envAmt != 0 {
-            c *= pow(2, envAmt * filterEnvVal * 4)
+            octaves += envAmt * filterEnvVal * 4
         }
         if keyTrk != 0 {
-            c *= pow(2, Float(midiNote - 60) / 12 * keyTrk)
+            octaves += Float(midiNote - 60) / 12 * keyTrk
         }
         if velToCutoff > 0 {
-            c *= pow(2, (velocity - 1.0) * velToCutoff * 3.0)
+            octaves += (velocity - 1.0) * velToCutoff * 3.0
+        }
+        if voiceCutoffMod != 0 {
+            octaves += voiceCutoffMod * 4
+        }
+        if octaves != 0 {
+            c *= exp2(octaves)
         }
         if drift > 0 {
             c *= driftMul
-        }
-        if voiceCutoffMod != 0 {
-            c *= pow(2, voiceCutoffMod * 4)
         }
         return max(20, min(maxCutoff, c))
     }

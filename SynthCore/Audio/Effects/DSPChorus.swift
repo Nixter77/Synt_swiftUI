@@ -10,6 +10,7 @@ public class DSPChorus {
     private var bufferR: [Float]
     private var writeIndex: Int = 0
     private var bufferSize: Int
+    private var bufferMask: Int
     
     public var rate: Float = 1.5
     public var depth: Float = 0.5 // 0..1 corresponds to 0..maxDelay modulation
@@ -43,11 +44,19 @@ public class DSPChorus {
     private let maxDelaySeconds: Double = 0.050 // 50ms max delay
     private var sampleRate: Double
     
+    private static func nextPowerOfTwo(_ n: Int) -> Int {
+        var p = 256
+        while p < n { p <<= 1 }
+        return p
+    }
+
     public init(sampleRate: Double = 44100.0) {
         self.sampleRate = sampleRate
-        self.bufferSize = Int(sampleRate * maxDelaySeconds) + 100 // +margin
-        self.bufferL = Array(repeating: 0.0, count: bufferSize)
-        self.bufferR = Array(repeating: 0.0, count: bufferSize)
+        let pow2 = Self.nextPowerOfTwo(Int(sampleRate * maxDelaySeconds) + 100)
+        self.bufferSize = pow2
+        self.bufferMask = pow2 - 1
+        self.bufferL = Array(repeating: 0.0, count: pow2)
+        self.bufferR = Array(repeating: 0.0, count: pow2)
     }
     
     public func process(input: Float) -> (Float, Float) {
@@ -94,7 +103,7 @@ public class DSPChorus {
         let outR = inputR * (1.0 - effMix) + delayedR * effMix
         
         // Advance write index
-        writeIndex = (writeIndex + 1) % bufferSize
+        writeIndex = (writeIndex + 1) & bufferMask
         
         return (outL, outR)
     }
@@ -123,7 +132,7 @@ public class DSPChorus {
         let wet = max(0, min(1, effMix))
         let outL = inputL * (1 - wet) + delayedL * wet
         let outR = inputR * (1 - wet) + delayedR * wet
-        writeIndex = (writeIndex + 1) % bufferSize
+        writeIndex = (writeIndex + 1) & bufferMask
         return (outL, outR)
     }
 
@@ -155,37 +164,32 @@ public class DSPChorus {
         let wet = max(0, min(1, effMix))
         let outL = inputL * (1 - wet) + wetL * wet
         let outR = inputR * (1 - wet) + wetR * wet
-        writeIndex = (writeIndex + 1) % bufferSize
+        writeIndex = (writeIndex + 1) & bufferMask
         return (outL, outR)
     }
     
+    @inline(__always)
     private func readBuffer(buffer: [Float], delaySeconds: Double) -> Float {
         let delaySamples = delaySeconds * sampleRate
-        var readPos = Double(writeIndex) - delaySamples
-        
-        // Wrap
-        while readPos < 0 { readPos += Double(bufferSize) }
-        while readPos >= Double(bufferSize) { readPos -= Double(bufferSize) }
-        
-        // 4-Point Cubic Hermite Interpolation
-        let rawInt = Int(readPos)
-        let indexInt = rawInt % bufferSize
-        let frac = Float(readPos - Double(rawInt))
-        
-        let im1 = (indexInt - 1 + bufferSize) % bufferSize
-        let i1 = (indexInt + 1) % bufferSize
-        let i2 = (indexInt + 2) % bufferSize
-        
+        let readPos = Double(writeIndex) - delaySamples
+        let floored = floor(readPos)
+        let frac = Float(readPos - floored)
+        let indexInt = Int(floored) & bufferMask
+
+        let im1 = (indexInt &- 1) & bufferMask
+        let i1 = (indexInt &+ 1) & bufferMask
+        let i2 = (indexInt &+ 2) & bufferMask
+
         let ym1 = buffer[im1]
         let y0 = buffer[indexInt]
         let y1 = buffer[i1]
         let y2 = buffer[i2]
-        
+
         let c0 = y0
         let c1 = 0.5 * (y1 - ym1)
         let c2 = ym1 - 2.5 * y0 + 2.0 * y1 - 0.5 * y2
         let c3 = 0.5 * (y2 - ym1) + 1.5 * (y0 - y1)
-        
+
         return ((c3 * frac + c2) * frac + c1) * frac + c0
     }
     
@@ -193,9 +197,11 @@ public class DSPChorus {
         let newRate = max(8_000, newRate)
         guard abs(newRate - sampleRate) > 0.5 else { return }
         sampleRate = newRate
-        bufferSize = Int(sampleRate * maxDelaySeconds) + 100
-        bufferL = Array(repeating: 0, count: bufferSize)
-        bufferR = Array(repeating: 0, count: bufferSize)
+        let pow2 = Self.nextPowerOfTwo(Int(sampleRate * maxDelaySeconds) + 100)
+        bufferSize = pow2
+        bufferMask = pow2 - 1
+        bufferL = Array(repeating: 0, count: pow2)
+        bufferR = Array(repeating: 0, count: pow2)
         writeIndex = 0
     }
 

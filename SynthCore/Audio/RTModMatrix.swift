@@ -22,6 +22,19 @@ public struct RTModSlot {
     public var tableBank: Int = 0
 }
 
+/// Precomputed bitmasks and source flags populated off-render in `RTModMatrix.publish(_:)`.
+public struct RTModBankMeta {
+    public var wantsSmoothRandom: Bool = false
+    public var wantsMSEG: Bool = false
+    public var wantsMSEG2: Bool = false
+    public var wantsLFO1: Bool = false
+    public var wantsLFO2: Bool = false
+    public var wantsModEnv: Bool = false
+    public var lfoSelfSlotMask: UInt32 = 0
+    public var globalSlotMask: UInt32 = 0
+    public var voiceSlotMask: UInt32 = 0
+}
+
 /// SYNT_26 P1-2: triple buffer. Each bank holds its slots, count and curve tables, so render
 /// never sees a bank a writer is filling. Writers (main or a host thread) are serialized by
 /// `writerLock`, which render never takes. Render owns `readBank` and swaps only in `snapshot()`.
@@ -34,6 +47,7 @@ public final class RTModMatrix: @unchecked Sendable {
     private let buffers: UnsafeMutablePointer<RTModSlot>
     private let tables: UnsafeMutablePointer<Float>
     private let counts: UnsafeMutablePointer<Int>
+    private let metas: UnsafeMutablePointer<RTModBankMeta>
     private let sharedBank = Atomic<Int>(2)
     private let writerLock = Mutex(())
     /// Writer-owned (under `writerLock`).
@@ -53,6 +67,8 @@ public final class RTModMatrix: @unchecked Sendable {
         tables.initialize(repeating: 0, count: tableCount)
         counts = .allocate(capacity: Self.bankCount)
         counts.initialize(repeating: 0, count: Self.bankCount)
+        metas = .allocate(capacity: Self.bankCount)
+        metas.initialize(repeating: RTModBankMeta(), count: Self.bankCount)
     }
 
     deinit {
@@ -62,6 +78,8 @@ public final class RTModMatrix: @unchecked Sendable {
         tables.deallocate()
         counts.deinitialize(count: Self.bankCount)
         counts.deallocate()
+        metas.deinitialize(count: Self.bankCount)
+        metas.deallocate()
     }
 
     /// Any non-render thread. Fills the writer's bank (slots + tables), then shares it.
@@ -70,23 +88,49 @@ public final class RTModMatrix: @unchecked Sendable {
             let bank = writeBank
             let base = buffers + bank * Self.capacity
             let n = min(Self.capacity, entries.count)
+            var meta = RTModBankMeta()
             for i in 0..<n {
-                let curve = entries[i].curve
-                let shape = min(1, max(-1, entries[i].curveShape))
+                let entry = entries[i]
+                let curve = entry.curve
+                let shape = min(1, max(-1, entry.curveShape))
                 if curve != .linear || shape != 0 {
                     fillTable(bank: bank, slot: i, curve: curve, shape: shape)
                 }
                 base[i] = RTModSlot(
-                    source: entries[i].source,
-                    destination: entries[i].destination,
-                    amount: entries[i].amount,
+                    source: entry.source,
+                    destination: entry.destination,
+                    amount: entry.amount,
                     curve: curve,
                     curveShape: shape,
-                    viaSource: entries[i].viaSource,
+                    viaSource: entry.viaSource,
                     tableBank: bank
                 )
+                let src = entry.source
+                let via = entry.viaSource
+                if src == .smoothRandom || via == .smoothRandom { meta.wantsSmoothRandom = true }
+                if src == .mseg || via == .mseg { meta.wantsMSEG = true }
+                if src == .mseg2 || via == .mseg2 { meta.wantsMSEG2 = true }
+                if src == .lfo1 || via == .lfo1 { meta.wantsLFO1 = true }
+                if src == .lfo2 || via == .lfo2 { meta.wantsLFO2 = true }
+                if src == .modEnv || via == .modEnv { meta.wantsModEnv = true }
+
+                let bit: UInt32 = UInt32(1) << UInt32(i)
+                switch entry.destination {
+                case .lfoRate, .lfoDepth:
+                    meta.lfoSelfSlotMask |= bit
+                case .resonance, .chorusMix, .delayMix, .reverbMix, .vowel:
+                    meta.globalSlotMask |= bit
+                case .cutoff, .wtMorph1, .wtMorph2:
+                    meta.globalSlotMask |= bit
+                    meta.voiceSlotMask |= bit
+                case .pitch1, .pitch2, .amp, .pan, .pwm1, .pwm2, .mix, .finePitch, .fm, .drive, .osc1Level, .osc2Level, .subLevel, .noiseLevel, .filterEnvAmount, .unisonDetune:
+                    meta.voiceSlotMask |= bit
+                case .ampAttack, .ampDecay, .ampRelease, .filterAttack, .filterDecay, .filterRelease:
+                    break
+                }
             }
             counts[bank] = n
+            metas[bank] = meta
             lastPublishedCount.store(n, ordering: .relaxed)
             let previous = sharedBank.exchange(bank | Self.hasNewDataFlag, ordering: .acquiringAndReleasing)
             writeBank = previous & 0x03
@@ -159,6 +203,12 @@ public final class RTModMatrix: @unchecked Sendable {
     public func snapshot() -> (UnsafeMutablePointer<RTModSlot>, Int) {
         if !pullsAsPublicationSet { pullRT() }
         return (buffers + readBank * Self.capacity, counts[readBank])
+    }
+
+    @inline(__always)
+    public func snapshotWithMeta() -> (UnsafeMutablePointer<RTModSlot>, Int, RTModBankMeta) {
+        if !pullsAsPublicationSet { pullRT() }
+        return (buffers + readBank * Self.capacity, counts[readBank], metas[readBank])
     }
 
     /// Any thread: count of the latest publish (does not touch render's bank).

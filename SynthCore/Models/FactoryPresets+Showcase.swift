@@ -94,6 +94,7 @@ public extension SynthPreset {
         p.filterType = .ladder
         p.filterCutoff = 880
         p.filterResonance = 0.18
+        p.filterResonanceComp = 0.44
         p.filterDrive = 0.10
         p.filterEnvUseDedicatedADSR = true
         p.filterEnvelopeAmount = 0.22
@@ -139,6 +140,7 @@ public extension SynthPreset {
         p.filterType = .ladder
         p.filterCutoff = 820
         p.filterResonance = 0.28
+        p.filterResonanceComp = 0.42
         p.filterDrive = 0.12
         p.filterEnvUseDedicatedADSR = true
         p.filterEnvelopeAmount = 0.32
@@ -271,13 +273,17 @@ public extension SynthPreset {
         p.filterSustain = 0.30
         p.filterRelease = 0.16
         p.velocityToCutoff = 0.24
+        p.dspReverbEnabled = true
         p.reverbMix = 0.10
         p.reverbRoomSize = 0.38
+        p.reverbPreDelayMs = 22
+        p.reverbModulation = 0.28
         p.delayMix = 0.13
         p.delayTempoSync = true
         p.delaySyncDivision = .eighth
         p.delayFeedback = 0.16
         p.delayPingPong = true
+        p.delayModulation = 0.24
         p.masterVolume = 0.52
         p.unisonVoices = 2
         p.unisonDetune = 5
@@ -317,8 +323,11 @@ public extension SynthPreset {
         p.lfoRate = 0.12
         p.lfoStereoPhase = 135
         p.lfoTarget = .none
+        p.dspReverbEnabled = true
         p.reverbMix = 0.22
         p.reverbRoomSize = 0.50
+        p.reverbPreDelayMs = 30
+        p.reverbModulation = 0.58
         p.reverbShimmer = 0.18
         p.chorusMix = 0.15
         p.sceneHPFEnabled = true

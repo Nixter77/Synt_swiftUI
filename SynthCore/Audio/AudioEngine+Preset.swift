@@ -365,6 +365,8 @@ public extension AudioEngine {
         cachedReverbMix = max(0, min(1, snap.reverbMix))
         cachedReverbRoom = max(0, min(1, snap.reverbRoomSize))
         cachedReverbDamping = snap.reverbDamping
+        cachedReverbPreDelayMs = snap.reverbPreDelayMs
+        cachedReverbModulation = snap.reverbModulation
         if reverbWasOn && !cachedDSPReverb {
             dspReverb.reset()
         }
@@ -390,6 +392,9 @@ public extension AudioEngine {
         cachedFilterVowel = snap.filterVowel
 
         cachedDelayPingPong = snap.delayPingPong || snap.rendersAllDelayInDSP || snap.rendersAllDelayInDSP
+        cachedDelayModulation = snap.delayModulation
+        pingPongDelay.modulation = snap.delayModulation
+        sendDelay.modulation = snap.delayModulation
         if snap.delayPingPong || snap.rendersAllDelayInDSP {
             delay.wetDryMix = 0.0
             pingPongDelay.crossFeed = snap.delayPingPong
@@ -451,6 +456,7 @@ public extension AudioEngine {
         cachedOscSyncEnabled = snap.oscSyncEnabled
         cachedFilterCutoff = snap.filterCutoff
         cachedFilterDrive = snap.filterDrive
+        cachedFilterResonanceComp = snap.filterResonanceComp
         cachedFilterEnvAmount = snap.filterEnvAmount
         cachedFilterKeyTracking = snap.filterKeyTracking
         cachedFilterEnvUseDedicatedADSR = snap.filterEnvUseDedicatedADSR

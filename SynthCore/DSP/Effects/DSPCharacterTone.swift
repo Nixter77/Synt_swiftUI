@@ -12,6 +12,7 @@ public enum CharacterMode: String, CaseIterable, Codable, Sendable {
     case off = "Off"
     case warm = "Warm"
     case bright = "Bright"
+    case air = "Air"
 }
 
 public final class DSPCharacterTone: @unchecked Sendable {
@@ -52,6 +53,9 @@ public final class DSPCharacterTone: @unchecked Sendable {
             dcPole = Float(exp(-2.0 * Double.pi * 10.0 / Double(sr)))
         case .bright:
             highAlpha = min(0.99, Float(2.0 * Double.pi) * 4000.0 * dt)
+        case .air:
+            lowAlpha = Float(1.0 - exp(-2.0 * Double.pi * 35.0 / Double(sr)))
+            highAlpha = Float(1.0 - exp(-2.0 * Double.pi * 5500.0 / Double(sr)))
         }
     }
 
@@ -87,6 +91,19 @@ public final class DSPCharacterTone: @unchecked Sendable {
 
             let boosted = input + highs * 0.35
             return AudioMath.fastTanh(boosted)
+
+        case .air:
+            // Silky top-end air shelf (~5.5 kHz+ transition) with gentle sub-35 Hz tightening and clean soft knee.
+            lowState += lowAlpha * (input - lowState)
+            if abs(lowState) < 1.0e-15 { lowState = 0.0 }
+            let cleanIn = input - lowState * 0.35
+
+            highState += highAlpha * (cleanIn - highState)
+            if abs(highState) < 1.0e-15 { highState = 0.0 }
+            let airBand = cleanIn - highState
+            let lifted = cleanIn + airBand * 0.38
+            let polished = (lifted / (1.0 + 0.06 * abs(lifted))) * 1.02
+            return polished.isFinite ? polished : input
         }
     }
 }

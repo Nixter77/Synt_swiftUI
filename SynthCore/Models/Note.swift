@@ -95,7 +95,18 @@ public struct ActiveNote {
     public var fastRelease: Bool = false
     /// Musical note-off order. Higher is newer. Fast fades do not become "fresh tails".
     public var releaseSerial: Int = 0
-    public var pan: Float = 0.0
+    public var pan: Float = 0.0 {
+        didSet {
+            let angle = (max(-1.0, min(1.0, pan)) + 1.0) * Float.pi / 4.0
+            panGainL = cos(angle)
+            panGainR = sin(angle)
+        }
+    }
+    public var panGainL: Float = cos(Float.pi / 4.0)
+    public var panGainR: Float = sin(Float.pi / 4.0)
+    public var cachedVoiceCutoff: Float = 5000.0
+    public var syncBlebPending: Float = 0.0
+    public var syncSuppressStartBLEP: Bool = false
     /// Alias for pan (Phase V2.3)
     public var voicePan: Float {
         get { pan }
@@ -248,6 +259,9 @@ public struct ActiveNote {
         self.ladder.reset()
         self.filterFeedbackState = 0
         self.filterControlTick = 0
+        self.cachedVoiceCutoff = 5000.0
+        self.syncBlebPending = 0.0
+        self.syncSuppressStartBLEP = false
         self.polyAftertouch = 0.0
         self.midiChannel = 0
         self.mpePitchBend = 0
@@ -328,6 +342,10 @@ public struct ActiveNote {
         mpePitchBendMultiplier = 1.0
         mpePressure = 0
         mpeTimbre = 0
+        self.pan = 0.0
+        self.cachedVoiceCutoff = 5000.0
+        self.syncBlebPending = 0.0
+        self.syncSuppressStartBLEP = false
         filter.reset()
         ladder.reset()
         lastOutL = 0

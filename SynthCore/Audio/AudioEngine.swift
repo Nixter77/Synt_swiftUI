@@ -244,6 +244,7 @@ public final class AudioEngine: ObservableObject, @unchecked Sendable {
     public var cachedOscSyncEnabled: Bool = false
     public var cachedFilterCutoff: Float = 5000.0
     public var cachedFilterDrive: Float = 0
+    public var cachedFilterResonanceComp: Float = 0
     /// Render-owned CC override for the base resonance (-1 = none). Applied as a
     /// render-local offset; `filterL/R.resonance` keep their single writer (main).
     public var ccResonanceRT: Float = -1
@@ -479,6 +480,9 @@ public final class AudioEngine: ObservableObject, @unchecked Sendable {
     public var cachedReverbMix: Float = 0
     public var cachedReverbRoom: Float = 0.5
     public var cachedReverbDamping: Float = 0.4
+    public var cachedReverbPreDelayMs: Float = 0.0
+    public var cachedReverbModulation: Float = 0.0
+    public var cachedDelayModulation: Float = 0.0
     public var cachedSendA: Float = 0
     public var cachedSendB: Float = 0
     public var cachedSendDelayTime: Float = 0.3

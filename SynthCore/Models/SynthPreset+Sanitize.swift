@@ -279,6 +279,10 @@ public extension SynthPreset {
         p.transientSustain = f(p.transientSustain, -1, 1, 0)
         p.transientOutput = f(p.transientOutput, 0, 2, 1)
         p.transientMix = f(p.transientMix, 0, 1, 1)
+        p.filterResonanceComp = f(p.filterResonanceComp, 0, 1, 0)
+        p.reverbPreDelayMs = f(p.reverbPreDelayMs, 0, 80, 0)
+        p.reverbModulation = f(p.reverbModulation, 0, 1, 0)
+        p.delayModulation = f(p.delayModulation, 0, 1, 0)
         return p
     }
 

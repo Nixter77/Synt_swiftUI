@@ -131,6 +131,7 @@ struct FilterView: View {
                     cutoff: $preset.filterCutoff,
                     resonance: $preset.filterResonance,
                     drive: preset.filterDrive,
+                    resonanceCompensation: preset.filterResonanceComp,
                     vowel: preset.filterVowel,
                     filter2Routing: preset.filter2Routing,
                     filter2Type: preset.filter2Type,
@@ -165,6 +166,9 @@ struct FilterView: View {
                             miniSlider("Vel", $preset.velocityToCutoff, 0...1)
                             miniSlider("Key Trk", $preset.filterKeyTracking, 0...1)
                             miniSlider("Drive", $preset.filterDrive, 0...1)
+                            if preset.filterType == .ladder {
+                                miniSlider("Comp", $preset.filterResonanceComp, 0...1)
+                            }
                         }
                     }
                 }
@@ -205,6 +209,7 @@ struct FilterResponseGraph: View {
     @Binding var cutoff: Float
     @Binding var resonance: Float
     var drive: Float = 0
+    var resonanceCompensation: Float = 0
     var vowel: Float = 0
     var filter2Routing: DualFilterRouting = .off
     var filter2Type: FilterType = .lowPass
@@ -280,6 +285,7 @@ struct FilterResponseGraph: View {
                     cutoff: cutoff,
                     resonance: resonance,
                     drive: drive,
+                    resonanceCompensation: resonanceCompensation,
                     vowel: vowel
                 )
                 let y = Self.yForMagnitude(mag, height: h)
@@ -354,6 +360,7 @@ struct FilterResponseGraph: View {
                     cutoff: modCutoff,
                     resonance: resonance,
                     drive: drive,
+                    resonanceCompensation: resonanceCompensation,
                     vowel: vowel
                 )
                 let modY = Self.yForMagnitude(modMag, height: h)
@@ -407,6 +414,7 @@ struct FilterResponseGraph: View {
         cutoff: Float,
         resonance: Float,
         drive: Float,
+        resonanceCompensation: Float = 0,
         vowel: Float
     ) -> Float {
         let fs: Float = 44100.0
@@ -443,7 +451,7 @@ struct FilterResponseGraph: View {
             let di = k * h4i
             let d2 = max(1.0e-8, dr * dr + di * di)
             let rawMag = sqrt((h4r * h4r + h4i * h4i) / d2)
-            let comp = 1.0 + k * 0.28 + max(0.0, min(1.0, drive)) * 0.35
+            let comp = 1.0 + k * (0.28 + max(0.0, min(1.0, resonanceCompensation)) * 0.25) + max(0.0, min(1.0, drive)) * 0.35
             return rawMag * comp
 
         case .formant:

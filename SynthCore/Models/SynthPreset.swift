@@ -398,8 +398,16 @@ public struct SynthPreset: Codable, Identifiable, Hashable {
     public var frequencyShifterMix: Float = 0.5
     public var frequencyShifterFeedback: Float = 0.0
 
-    /// Output character contour (Off / Warm / Bright). Off by default.
+    /// Output character contour (Off / Warm / Bright / Air). Off by default.
     public var character: CharacterMode = .off
+
+    /// Analog ladder resonance bass compensation (0...1). 0 keeps the uncompensated ladder path.
+    public var filterResonanceComp: Float = 0.0
+    /// Studio DSP reverb pre-delay in ms (0...80) and quadrature tail modulation (0...1). 0 = inert.
+    public var reverbPreDelayMs: Float = 0.0
+    public var reverbModulation: Float = 0.0
+    /// Tape-style quadrature delay modulation & feedback low-cut (0...1). 0 = clean digital delay.
+    public var delayModulation: Float = 0.0
 
     /// Safe neutral starting point (clean headroom).
     public static let defaultPreset = SynthPreset(name: "Init", category: .lead)
@@ -488,6 +496,9 @@ public struct SynthPreset: Codable, Identifiable, Hashable {
         case combUsesVoiceCutoff, perVoiceCutoffSources
         case respondToExpressionCC, aftertouchCurve, aftertouchDeadzone
         case busGlueEnabled
+        case filterResonanceComp
+        case reverbPreDelayMs, reverbModulation
+        case delayModulation
     }
 
     public init(
@@ -651,7 +662,11 @@ public struct SynthPreset: Codable, Identifiable, Hashable {
         envKeyTrack: Float = 0,
         ampRetriggerMode: AmpRetriggerMode = .fromCurrent,
         keepUnisonThroughTails: Bool = false,
-        shortAttackEnabled: Bool = false
+        shortAttackEnabled: Bool = false,
+        filterResonanceComp: Float = 0.0,
+        reverbPreDelayMs: Float = 0.0,
+        reverbModulation: Float = 0.0,
+        delayModulation: Float = 0.0
     ) {
         self.id = id
         self.name = name
@@ -814,6 +829,10 @@ public struct SynthPreset: Codable, Identifiable, Hashable {
         self.ampRetriggerMode = ampRetriggerMode
         self.keepUnisonThroughTails = keepUnisonThroughTails
         self.shortAttackEnabled = shortAttackEnabled
+        self.filterResonanceComp = filterResonanceComp
+        self.reverbPreDelayMs = reverbPreDelayMs
+        self.reverbModulation = reverbModulation
+        self.delayModulation = delayModulation
     }
 
     public init(from decoder: Decoder) throws {
@@ -1070,6 +1089,10 @@ public struct SynthPreset: Codable, Identifiable, Hashable {
         aftertouchCurve = try c.decodeIfPresent(Float.self, forKey: .aftertouchCurve) ?? 0
         aftertouchDeadzone = try c.decodeIfPresent(Float.self, forKey: .aftertouchDeadzone) ?? 0
         busGlueEnabled = try c.decodeIfPresent(Bool.self, forKey: .busGlueEnabled) ?? false
+        filterResonanceComp = try c.decodeIfPresent(Float.self, forKey: .filterResonanceComp) ?? 0
+        reverbPreDelayMs = try c.decodeIfPresent(Float.self, forKey: .reverbPreDelayMs) ?? 0
+        reverbModulation = try c.decodeIfPresent(Float.self, forKey: .reverbModulation) ?? 0
+        delayModulation = try c.decodeIfPresent(Float.self, forKey: .delayModulation) ?? 0
     }
 
     /// Apply EQ factory curve into numeric fields (and enable EQ).

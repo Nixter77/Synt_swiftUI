@@ -80,21 +80,13 @@ public extension AudioEngine {
         let currentAftertouch = advanceAftertouch()
         let lfoEnabled = lfo.enabled
         let lfoTarget = lfo.target
-        let (modSlots, modCount) = rtModMatrix.snapshot()
+        let (modSlots, modCount, modMeta) = rtModMatrix.snapshotWithMeta()
         var smoothRandomValue: Float = 0
-        var wantsMSEG = false
-        var wantsMSEG2 = false
-        if modCount > 0 {
-            var wantsSmooth = false
-            for m in 0..<modCount {
-                if modSlots[m].source == .smoothRandom { wantsSmooth = true }
-                if modSlots[m].source == .mseg { wantsMSEG = true }
-                if modSlots[m].source == .mseg2 { wantsMSEG2 = true }
-            }
-            if wantsSmooth {
-                smoothRandomValue = smoothRandom.advance(hz: cachedPerlinHz, sampleRate: sampleRate)
-            }
+        if modMeta.wantsSmoothRandom {
+            smoothRandomValue = smoothRandom.advance(hz: cachedPerlinHz, sampleRate: sampleRate)
         }
+        let wantsMSEG = modMeta.wantsMSEG
+        let wantsMSEG2 = modMeta.wantsMSEG2
         var msegValue: Float = 0
         var mseg2Value: Float = 0
         if wantsMSEG || mseg.hasPoints || wantsMSEG2 || mseg2.hasPoints {
@@ -114,8 +106,8 @@ public extension AudioEngine {
         // Global destinations (cutoff, resonance, LFO rate/depth) share one source
         // per sample. `.loudest` is the old scan. Other policies run only when selected.
         // LFO self-modulation uses the previous sample so this one can still advance.
-        var matrixWantsLFO = false
-        var matrixWantsLFO2 = false
+        let matrixWantsLFO = modMeta.wantsLFO1
+        let matrixWantsLFO2 = modMeta.wantsLFO2
         var globalEnv: Float = 0
         var globalVel: Float = 0
         var globalRelease: Float = 0.5
@@ -130,7 +122,7 @@ public extension AudioEngine {
         var chorusMixMod: Float = 0
         var delayMixMod: Float = 0
         var reverbMixMod: Float = 0
-        if modCount > 0 {
+        if (modMeta.lfoSelfSlotMask | modMeta.globalSlotMask) != 0 {
             switch cachedGlobalVoiceSourcePolicy {
             case .loudest:
                 var loudest: Float = -1
@@ -196,11 +188,11 @@ public extension AudioEngine {
                 }
             }
             globalAftertouch = max(currentAftertouch, shapeAftertouch(globalPoly))
-            for m in 0..<modCount {
+            var lfoMask = modMeta.lfoSelfSlotMask
+            while lfoMask != 0 {
+                let m = lfoMask.trailingZeroBitCount
+                lfoMask &= lfoMask &- 1
                 let entry = modSlots[m]
-                if entry.source == .lfo1 { matrixWantsLFO = true }
-                if entry.source == .lfo2 { matrixWantsLFO2 = true }
-                guard entry.destination == .lfoRate || entry.destination == .lfoDepth else { continue }
                 let modVal = rowAmount(
                     entry,
                     slot: m,
@@ -222,8 +214,7 @@ public extension AudioEngine {
                 switch entry.destination {
                 case .lfoRate: rateMod += modVal
                 case .lfoDepth: depthMod += modVal
-                case .pitch1, .pitch2, .cutoff, .resonance, .amp, .pan, .pwm1, .pwm2, .mix, .wtMorph1, .wtMorph2, .finePitch, .fm, .chorusMix, .delayMix, .reverbMix, .vowel, .ampAttack, .ampDecay, .ampRelease, .filterAttack, .filterDecay, .filterRelease, .drive, .osc1Level, .osc2Level, .subLevel, .noiseLevel, .filterEnvAmount, .unisonDetune:
-                    break
+                default: break
                 }
             }
         }
@@ -291,8 +282,11 @@ public extension AudioEngine {
         var wtMorphMod1: Float = 0
         var wtMorphMod2: Float = 0
         var vowelMod: Float = 0
-        if modCount > 0 {
-            for m in 0..<modCount {
+        if modMeta.globalSlotMask != 0 {
+            var globalMask = modMeta.globalSlotMask
+            while globalMask != 0 {
+                let m = globalMask.trailingZeroBitCount
+                globalMask &= globalMask &- 1
                 let entry = modSlots[m]
                 switch entry.destination {
                 case .cutoff:
@@ -303,10 +297,8 @@ public extension AudioEngine {
                     if cachedPerVoiceCutoffSources && Self.isPerVoiceMorphSlot(entry) {
                         continue
                     }
-                case .resonance, .chorusMix, .delayMix, .reverbMix, .vowel:
+                default:
                     break
-                case .pitch1, .pitch2, .amp, .pan, .pwm1, .pwm2, .lfoRate, .lfoDepth, .mix, .finePitch, .fm, .ampAttack, .ampDecay, .ampRelease, .filterAttack, .filterDecay, .filterRelease, .drive, .osc1Level, .osc2Level, .subLevel, .noiseLevel, .filterEnvAmount, .unisonDetune:
-                    continue
                 }
                 let modVal = rowAmount(
                     entry,
@@ -327,8 +319,7 @@ public extension AudioEngine {
                     releaseVelocity: globalRelease
                 )
                 switch entry.destination {
-                case .cutoff:
-                    cutoffMod += modVal
+                case .cutoff: cutoffMod += modVal
                 case .resonance: resonanceMod += modVal
                 case .wtMorph1: wtMorphMod1 += modVal
                 case .wtMorph2: wtMorphMod2 += modVal
@@ -336,8 +327,7 @@ public extension AudioEngine {
                 case .delayMix: delayMixMod += modVal
                 case .reverbMix: reverbMixMod += modVal
                 case .vowel: vowelMod += modVal
-                case .pitch1, .pitch2, .amp, .pan, .pwm1, .pwm2, .lfoRate, .lfoDepth, .mix, .finePitch, .fm, .ampAttack, .ampDecay, .ampRelease, .filterAttack, .filterDecay, .filterRelease, .drive, .osc1Level, .osc2Level, .subLevel, .noiseLevel, .filterEnvAmount, .unisonDetune:
-                    break
+                default: break
                 }
             }
             liveModulation.store(cutoffMod, for: .cutoff)
@@ -357,8 +347,10 @@ public extension AudioEngine {
             liveModulation.store(0, for: .delayMix)
             liveModulation.store(0, for: .reverbMix)
             liveModulation.store(0, for: .vowel)
-            liveModulation.store(0, for: .lfoRate)
-            liveModulation.store(0, for: .lfoDepth)
+            if modMeta.lfoSelfSlotMask == 0 {
+                liveModulation.store(0, for: .lfoRate)
+                liveModulation.store(0, for: .lfoDepth)
+            }
         }
         if oscillator1.waveform == .wavetable {
             wavetableEngine1.targetFramePosition = max(0, min(1, oscillator1.wavetableMorph + wtMorphMod1))
@@ -528,19 +520,24 @@ public extension AudioEngine {
                 v.filterEnvelopeValue = envelopeValue
             }
 
-            let modEnvVal = modEnvelope.process(
-                currentValue: v.modEnvelopeValue,
-                phase: &v.modEnvelopePhase,
-                time: &v.modEnvelopeTime,
-                releaseStartValue: v.modReleaseStartLevel,
-                isReleasing: v.isReleasing,
-                sampleRate: sampleRate,
-                releaseOverride: releaseOverride,
-                attackScale: v.attackScale,
-                decayScale: v.decayScale,
-                releaseScale: v.releaseScale
-            )
-            v.modEnvelopeValue = modEnvVal
+            let modEnvVal: Float
+            if modMeta.wantsModEnv {
+                modEnvVal = modEnvelope.process(
+                    currentValue: v.modEnvelopeValue,
+                    phase: &v.modEnvelopePhase,
+                    time: &v.modEnvelopeTime,
+                    releaseStartValue: v.modReleaseStartLevel,
+                    isReleasing: v.isReleasing,
+                    sampleRate: sampleRate,
+                    releaseOverride: releaseOverride,
+                    attackScale: v.attackScale,
+                    decayScale: v.decayScale,
+                    releaseScale: v.releaseScale
+                )
+                v.modEnvelopeValue = modEnvVal
+            } else {
+                modEnvVal = 0
+            }
 
             var pitchMod1: Float = 0
             var pitchMod2: Float = 0
@@ -567,22 +564,20 @@ public extension AudioEngine {
             v.smoothedMpeTimbre += (v.mpeTimbre - v.smoothedMpeTimbre) * 0.05
 
             let keyTrackVal = Float(v.midiNote - 60) / 12.0
-            if modCount > 0 {
-                for m in 0..<modCount {
+            if modMeta.voiceSlotMask != 0 {
+                var voiceMask = modMeta.voiceSlotMask
+                while voiceMask != 0 {
+                    let m = voiceMask.trailingZeroBitCount
+                    voiceMask &= voiceMask &- 1
                     let entry = modSlots[m]
-                    switch entry.destination {
-                    case .pitch1, .pitch2, .amp, .pan, .pwm1, .pwm2, .mix, .finePitch, .fm, .drive, .osc1Level, .osc2Level, .subLevel, .noiseLevel, .filterEnvAmount, .unisonDetune:
-                        break
-                    case .cutoff:
+                    if entry.destination == .cutoff {
                         guard cachedPerVoiceCutoffSources && Self.isPerVoiceCutoffSource(entry.source) else {
                             continue
                         }
-                    case .wtMorph1, .wtMorph2:
+                    } else if entry.destination == .wtMorph1 || entry.destination == .wtMorph2 {
                         guard cachedPerVoiceCutoffSources && Self.isPerVoiceMorphSlot(entry) else {
                             continue
                         }
-                    case .resonance, .lfoRate, .lfoDepth, .chorusMix, .delayMix, .reverbMix, .vowel, .ampAttack, .ampDecay, .ampRelease, .filterAttack, .filterDecay, .filterRelease:
-                        continue
                     }
                     let modVal = rowAmount(
                         entry,
@@ -627,8 +622,7 @@ public extension AudioEngine {
                     case .cutoff: voiceCutoffMod += modVal
                     case .wtMorph1: wtMorphMod1Voice += modVal
                     case .wtMorph2: wtMorphMod2Voice += modVal
-                    case .resonance, .lfoRate, .lfoDepth, .chorusMix, .delayMix, .reverbMix, .vowel, .ampAttack, .ampDecay, .ampRelease, .filterAttack, .filterDecay, .filterRelease:
-                        break
+                    default: break
                     }
                 }
             }
@@ -780,14 +774,29 @@ public extension AudioEngine {
                 }
             } else if fmMod == 0 {
                 if cachedOsc2Enabled || fmAmount > 0 || cachedRingModAmount > 0 {
-                    s2 = osc2.generateSample(
-                        phase: v.phase2,
-                        phaseIncrement: phaseInc2,
-                        noiseValue: noiseValue,
-                        pulseWidthOverride: pulse2,
-                        pullWavetable: false,
-                        frameOffset: wtMorphMod2Voice
-                    )
+                    if oscSync && fmAmount == 0 {
+                        s2 = osc2.generateSyncedSample(
+                            phase2: v.phase2,
+                            phaseInc2: phaseInc2,
+                            masterPhase1: v.phase,
+                            masterInc1: phaseInc1,
+                            noiseValue: noiseValue,
+                            pulseWidthOverride: pulse2,
+                            pullWavetable: false,
+                            frameOffset: wtMorphMod2Voice,
+                            syncBlebPending: &v.syncBlebPending,
+                            syncSuppressStartBLEP: &v.syncSuppressStartBLEP
+                        )
+                    } else {
+                        s2 = osc2.generateSample(
+                            phase: v.phase2,
+                            phaseIncrement: phaseInc2,
+                            noiseValue: noiseValue,
+                            pulseWidthOverride: pulse2,
+                            pullWavetable: false,
+                            frameOffset: wtMorphMod2Voice
+                        )
+                    }
                 } else {
                     s2 = 0
                 }
@@ -951,14 +960,20 @@ public extension AudioEngine {
                         maxCutoff: voiceFilterMaxCutoff,
                         voiceCutoffMod: voiceCutoffMod
                     )
+                    v.cachedVoiceCutoff = c
                     voiceF1Cutoff = c
                     hasVoiceF1Cutoff = true
-                    v.voiceFilterCoeffs = CachedBiquadFilter.coefficients(
-                        type: voiceFilterType,
-                        cutoff: c,
-                        resonance: voiceFilterResonance,
-                        sampleRate: Float(sampleRate)
-                    )
+                    if voiceFilterType != .ladder && voiceFilterType != .formant && voiceFilterType != .comb {
+                        v.voiceFilterCoeffs = CachedBiquadFilter.coefficients(
+                            type: voiceFilterType,
+                            cutoff: c,
+                            resonance: voiceFilterResonance,
+                            sampleRate: Float(sampleRate)
+                        )
+                    }
+                } else {
+                    voiceF1Cutoff = v.cachedVoiceCutoff
+                    hasVoiceF1Cutoff = true
                 }
                 v.filterControlTick &+= 1
                 voiceCoeffs = v.voiceFilterCoeffs
@@ -1021,31 +1036,8 @@ public extension AudioEngine {
                 if !fed.isFinite {
                     amplitude = .nan
                 } else if voiceFilterType == .ladder {
-                    let cutoffBase = perVoiceFilter ? voiceFilterBaseCutoff : cutoff
-                    let c: Float
-                    if perVoiceFilter || filterEnvMod != 0 || voiceCutoffMod != 0 {
-                        c = voiceCutoffHz(
-                            base: cutoffBase,
-                            envAmt: filterEnvAmt,
-                            filterEnvMod: filterEnvMod,
-                            filterEnvVal: filterEnvVal,
-                            velToEnvAmt: velToEnvAmt,
-                            velocity: v.velocity,
-                            keyTrk: filterKeyTrk,
-                            midiNote: v.midiNote,
-                            velToCutoff: velToCutoff,
-                            drift: cachedAnalogDrift,
-                            driftMul: v.driftCutoffMul,
-                            maxCutoff: voiceFilterMaxCutoff,
-                            voiceCutoffMod: voiceCutoffMod
-                        )
-                        if perVoiceFilter {
-                            voiceF1Cutoff = c
-                            hasVoiceF1Cutoff = true
-                        }
-                    } else {
-                        c = cutoffBase
-                    }
+                    let c = voiceFilterLive ? voiceF1Cutoff : cutoff
+                    v.ladder.resonanceCompensation = cachedFilterResonanceComp
                     amplitude = v.ladder.process(
                         fed,
                         cutoff: c,
@@ -1072,31 +1064,8 @@ public extension AudioEngine {
                     v.filter.reset()
                 }
             } else if voiceFilterType == .ladder {
-                let cutoffBase = perVoiceFilter ? voiceFilterBaseCutoff : cutoff
-                let c: Float
-                if perVoiceFilter || filterEnvMod != 0 || voiceCutoffMod != 0 {
-                    c = voiceCutoffHz(
-                        base: cutoffBase,
-                        envAmt: filterEnvAmt,
-                        filterEnvMod: filterEnvMod,
-                        filterEnvVal: filterEnvVal,
-                        velToEnvAmt: velToEnvAmt,
-                        velocity: v.velocity,
-                        keyTrk: filterKeyTrk,
-                        midiNote: v.midiNote,
-                        velToCutoff: velToCutoff,
-                        drift: cachedAnalogDrift,
-                        driftMul: v.driftCutoffMul,
-                        maxCutoff: voiceFilterMaxCutoff,
-                        voiceCutoffMod: voiceCutoffMod
-                    )
-                    if perVoiceFilter {
-                        voiceF1Cutoff = c
-                        hasVoiceF1Cutoff = true
-                    }
-                } else {
-                    c = cutoffBase
-                }
+                let c = voiceFilterLive ? voiceF1Cutoff : cutoff
+                v.ladder.resonanceCompensation = cachedFilterResonanceComp
                 amplitude = v.ladder.process(
                     amplitude,
                     cutoff: c,
@@ -1142,6 +1111,7 @@ public extension AudioEngine {
                     dual.cutoff2 = cachedFilter2Cutoff
                 }
                 dual.resonance2 = cachedFilter2Resonance
+                dual.resonanceCompensation2 = cachedFilterResonanceComp
                 dual.balance = cachedFilter2Balance
                 if cachedFilter2Type == .formant {
                     dual.vowel = vowelNow
@@ -1178,10 +1148,11 @@ public extension AudioEngine {
                 ampR = amplitude
             }
 
-            let angleL: Float
-            let angleR: Float
-            if (lfoEnabled && lfoTarget == .pan && lfo.stereoPhaseOffsetDegrees != 0) ||
-               (lfo2Enabled && lfo2Target == .pan && lfo2.stereoPhaseOffsetDegrees != 0) {
+            let contribL: Float
+            let contribR: Float
+            let lfoPanStereo = (lfoEnabled && lfoTarget == .pan && lfo.stereoPhaseOffsetDegrees != 0)
+                || (lfo2Enabled && lfo2Target == .pan && lfo2.stereoPhaseOffsetDegrees != 0)
+            if lfoPanStereo {
                 var pL = pan
                 var pR = pan
                 if lfoEnabled && lfoTarget == .pan {
@@ -1192,20 +1163,25 @@ public extension AudioEngine {
                     pL += lfo2ValueL
                     pR += lfo2ValueR
                 }
-                angleL = (max(-1, min(1, pL)) + 1.0) * Float.pi / 4.0
-                angleR = (max(-1, min(1, pR)) + 1.0) * Float.pi / 4.0
+                let angleL = (max(-1, min(1, pL)) + 1.0) * Float.pi / 4.0
+                let angleR = (max(-1, min(1, pR)) + 1.0) * Float.pi / 4.0
+                contribL = ampL * cos(angleL)
+                contribR = ampR * sin(angleR)
             } else {
-                var p = pan
-                if lfoEnabled && lfoTarget == .pan { p += lfoValue }
-                if lfo2Enabled && lfo2Target == .pan { p += lfo2Value }
-                p = max(-1, min(1, p))
-                let angle = (p + 1.0) * Float.pi / 4.0
-                angleL = angle
-                angleR = angle
+                let lfoPanMono = (lfoEnabled && lfoTarget == .pan) || (lfo2Enabled && lfo2Target == .pan)
+                if panMod == 0 && ccPanRT == 0 && !lfoPanMono {
+                    contribL = ampL * v.panGainL
+                    contribR = ampR * v.panGainR
+                } else {
+                    var p = pan
+                    if lfoEnabled && lfoTarget == .pan { p += lfoValue }
+                    if lfo2Enabled && lfo2Target == .pan { p += lfo2Value }
+                    p = max(-1, min(1, p))
+                    let angle = (p + 1.0) * Float.pi / 4.0
+                    contribL = ampL * cos(angle)
+                    contribR = ampR * sin(angle)
+                }
             }
-
-            let contribL = ampL * cos(angleL)
-            let contribR = ampR * sin(angleR)
             mixedSampleL += contribL
             mixedSampleR += contribR
             v.lastOutL = contribL
@@ -1378,7 +1354,9 @@ public extension AudioEngine {
                         inputL: outL,
                         inputR: outR,
                         room: cachedReverbRoom,
-                        damp: cachedReverbDamping
+                        damp: cachedReverbDamping,
+                        preDelayMs: cachedReverbPreDelayMs,
+                        modulation: cachedReverbModulation
                     )
                     let mix = reverbMixNow
                     outL = outL * (1 - mix) + wet.0 * mix
@@ -1423,7 +1401,9 @@ public extension AudioEngine {
                 inputL: sendSourceL,
                 inputR: sendSourceR,
                 room: cachedReverbRoom,
-                damp: cachedReverbDamping
+                damp: cachedReverbDamping,
+                preDelayMs: cachedReverbPreDelayMs,
+                modulation: cachedReverbModulation
             )
             outL += wet.0 * sendFadeA
             outR += wet.1 * sendFadeA
@@ -1436,7 +1416,9 @@ public extension AudioEngine {
                     inputL: 0,
                     inputR: 0,
                     room: cachedReverbRoom,
-                    damp: cachedReverbDamping
+                    damp: cachedReverbDamping,
+                    preDelayMs: cachedReverbPreDelayMs,
+                    modulation: cachedReverbModulation
                 )
                 outL += wet.0 * sendFadeA
                 outR += wet.1 * sendFadeA

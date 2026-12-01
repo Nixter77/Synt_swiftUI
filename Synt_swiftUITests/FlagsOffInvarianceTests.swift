@@ -30,6 +30,10 @@ struct FlagsOffInvarianceTests {
             #expect(!p.sceneHPFEnabled)
             #expect(!p.oscSyncEnabled)
             #expect(!p.busGlueEnabled)
+            #expect(p.filterResonanceComp == 0)
+            #expect(p.reverbPreDelayMs == 0)
+            #expect(p.reverbModulation == 0)
+            #expect(p.delayModulation == 0)
         }
     }
 

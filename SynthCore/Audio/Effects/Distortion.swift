@@ -54,11 +54,34 @@ public final class Distortion {
     private var holdCounter: Int = 0
     private var channelToggle = false // alternate for mono process() callers
 
-    // 2x Oversampling state
+    // 2x Oversampling state (value-type FIR storage — zero heap indirection or bounds checks)
+    private struct OversampleFIR {
+        var f0: Float = 0, f1: Float = 0, f2: Float = 0, f3: Float = 0
+        var f4: Float = 0, f5: Float = 0, f6: Float = 0, f7: Float = 0
+        var f8: Float = 0, f9: Float = 0, f10: Float = 0
+
+        @inline(__always)
+        mutating func step(y0: Float, y1: Float) -> Float {
+            f0 = f2; f1 = f3; f2 = f4; f3 = f5; f4 = f6
+            f5 = f7; f6 = f8; f7 = f9; f8 = f10; f9 = y0; f10 = y1
+            return 0.01 * (f0 + f10)
+                - 0.06 * (f2 + f8)
+                + 0.30 * (f4 + f6)
+                + 0.50 * f5
+        }
+
+        mutating func reset() {
+            f0 = 0; f1 = 0; f2 = 0; f3 = 0; f4 = 0
+            f5 = 0; f6 = 0; f7 = 0; f8 = 0; f9 = 0; f10 = 0
+        }
+    }
+
     private var prevInputL: Float = 0
     private var prevInputR: Float = 0
-    private var firBufL: [Float] = Array(repeating: 0, count: 11)
-    private var firBufR: [Float] = Array(repeating: 0, count: 11)
+    private var firL = OversampleFIR()
+    private var firR = OversampleFIR()
+    private var cachedSoftClipDrive: Float = -1
+    private var cachedSoftClipNorm: Float = 0.78566235 // max(0.35, tanh(0.7 * (1 + 0.35 * 3)))
 
     public init() {}
 
@@ -75,7 +98,7 @@ public final class Distortion {
                 dcX: &dcXL,
                 dcY: &dcYL,
                 prevInput: &prevInputL,
-                firBuf: &firBufL
+                fir: &firL
             )
         } else {
             channelToggle = false
@@ -86,7 +109,7 @@ public final class Distortion {
                 dcX: &dcXR,
                 dcY: &dcYR,
                 prevInput: &prevInputR,
-                firBuf: &firBufR
+                fir: &firR
             )
         }
     }
@@ -102,7 +125,7 @@ public final class Distortion {
             dcX: &dcXL,
             dcY: &dcYL,
             prevInput: &prevInputL,
-            firBuf: &firBufL
+            fir: &firL
         )
         let r = processChannel(
             inputR,
@@ -111,7 +134,7 @@ public final class Distortion {
             dcX: &dcXR,
             dcY: &dcYR,
             prevInput: &prevInputR,
-            firBuf: &firBufR
+            fir: &firR
         )
         return (l, r)
     }
@@ -136,7 +159,7 @@ public final class Distortion {
         dcX: inout Float,
         dcY: inout Float,
         prevInput: inout Float,
-        firBuf: inout [Float]
+        fir: inout OversampleFIR
     ) -> Float {
         guard enabled && mix > 0.001 else { return input }
         guard input.isFinite else { return 0 }
@@ -149,24 +172,7 @@ public final class Distortion {
 
             let y0 = shape(x0)
             let y1 = shape(x1)
-
-            // 11-tap half-band FIR decimation filter
-            firBuf[0] = firBuf[2]
-            firBuf[1] = firBuf[3]
-            firBuf[2] = firBuf[4]
-            firBuf[3] = firBuf[5]
-            firBuf[4] = firBuf[6]
-            firBuf[5] = firBuf[7]
-            firBuf[6] = firBuf[8]
-            firBuf[7] = firBuf[9]
-            firBuf[8] = firBuf[10]
-            firBuf[9] = y0
-            firBuf[10] = y1
-
-            wet = 0.01 * (firBuf[0] + firBuf[10])
-                - 0.06 * (firBuf[2] + firBuf[8])
-                + 0.30 * (firBuf[4] + firBuf[6])
-                + 0.50 * firBuf[5]
+            wet = fir.step(y0: y0, y1: y1)
         } else {
             wet = shape(input)
         }
@@ -188,10 +194,12 @@ public final class Distortion {
     @inline(__always)
     private func processSoftClip(_ input: Float) -> Float {
         let gain = 1.0 + drive * 3.0
+        if drive != cachedSoftClipDrive {
+            cachedSoftClipDrive = drive
+            cachedSoftClipNorm = max(0.35, tanh(0.7 * gain))
+        }
         let y = tanh(input * gain)
-        // Level-match vs dry for typical peaks
-        let norm = max(0.35, tanh(0.7 * gain))
-        return y / norm * 0.95
+        return y / cachedSoftClipNorm * 0.95
     }
 
     @inline(__always)
@@ -295,10 +303,8 @@ public final class Distortion {
         channelToggle = false
         prevInputL = 0
         prevInputR = 0
-        for i in 0..<firBufL.count {
-            firBufL[i] = 0
-            firBufR[i] = 0
-        }
+        firL.reset()
+        firR.reset()
     }
 
     /// Kept for tests that inspect compensation philosophy (now baked into shapers).

@@ -88,6 +88,14 @@ public final class DSPDualFilter {
         }
     }
 
+    public var resonanceCompensation2: Float {
+        get { filter2L.resonanceCompensation }
+        set {
+            filter2L.resonanceCompensation = newValue
+            filter2R.resonanceCompensation = newValue
+        }
+    }
+
     private var sampleRate: Float = 44100.0
 
     // Preallocated buffers for block processing
