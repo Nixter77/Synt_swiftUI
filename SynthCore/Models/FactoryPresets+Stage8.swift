@@ -37,37 +37,40 @@ public extension SynthPreset {
         p.sustain = 0.58
         p.release = 0.18
         p.filterType = .ladder
-        p.filterCutoff = 700
-        p.filterResonance = 0.18
-        p.filterDrive = 0.12
+        p.filterCutoff = 920
+        p.filterResonance = 0.26
+        p.filterResonanceComp = 0.46
+        p.filterDrive = 0.16
         p.filterEnvUseDedicatedADSR = true
-        p.filterEnvelopeAmount = 0.26
+        p.filterEnvelopeAmount = 0.44
         p.filterAttack = 0.003
         p.filterEnvHold = 0.008
         p.filterDecay = 0.16
-        p.filterSustain = 0.24
+        p.filterSustain = 0.28
         p.filterRelease = 0.14
-        p.velocityToCutoff = 0.24
+        p.velocityToCutoff = 0.28
         p.reverbMix = 0.04
         p.reverbRoomSize = 0.28
         p.busGlueEnabled = true
         p.masterVolume = 0.58
         p.voiceMode = .mono
         p.portamento = 0.03
+        p.character = .air
         p.stereoEnabled = true
         p.stereoMonoBassHz = 120
         p.lfoEnabled = true
-        p.lfoRate = 0.35
+        p.lfoRate = 0.42
         p.lfoTarget = .none
         p.modMatrix = [
-            A.mod(.lfo1, .cutoff, 0.32),
-            A.mod(.env1, .cutoff, 0.18)
+            A.mod(.lfo1, .cutoff, 0.34),
+            A.mod(.env1, .cutoff, 0.20),
+            A.mod(.env2, .fm, 0.20)
         ]
         p.filter2Routing = .serial
         p.filter2Type = .bandPass
-        p.filter2Cutoff = 1600
-        p.filter2Resonance = 0.26
-        p.filter2Balance = 0.62
+        p.filter2Cutoff = 1850
+        p.filter2Resonance = 0.28
+        p.filter2Balance = 0.58
     }
     }
 

@@ -26,24 +26,24 @@ public extension SynthPreset {
         p.sustain = 0.80
         p.release = 1.15
         p.filterType = .ladder
-        p.filterCutoff = 1150
-        p.filterResonance = 0.22
-        p.filterResonanceComp = 0.28
-        p.filterDrive = 0.10
+        p.filterCutoff = 2250
+        p.filterResonance = 0.24
+        p.filterResonanceComp = 0.44
+        p.filterDrive = 0.12
         p.filterEnvUseDedicatedADSR = true
-        p.filterEnvelopeAmount = 0.18
+        p.filterEnvelopeAmount = 0.28
         p.filterEnvDelay = 0.035
         p.filterAttack = 0.35
         p.filterDecay = 0.45
-        p.filterSustain = 0.50
+        p.filterSustain = 0.54
         p.filterRelease = 0.90
         p.dspReverbEnabled = true
-        p.reverbMix = 0.22
-        p.reverbRoomSize = 0.46
-        p.reverbPreDelayMs = 28
-        p.reverbModulation = 0.52
-        p.reverbShimmer = 0.16
-        p.chorusMix = 0.16
+        p.reverbMix = 0.24
+        p.reverbRoomSize = 0.50
+        p.reverbPreDelayMs = 30
+        p.reverbModulation = 0.62
+        p.reverbShimmer = 0.20
+        p.chorusMix = 0.18
         p.chorusMode = .ensemble
         p.sceneHPFEnabled = true
         p.sceneHPFFrequency = 110
@@ -55,7 +55,7 @@ public extension SynthPreset {
         p.character = .warm
         p.lfoEnabled = true
         p.lfoRate = 0.16
-        p.lfoStereoPhase = 120
+        p.lfoStereoPhase = 125
         p.lfoTarget = .none
         p.mseg = A.loopingMSEG(rate: 0.14, [
             (0.0, 0.0, 0.0), (0.36, 0.7, -0.25), (0.72, -0.2, 0.2), (1.0, 0.0, 0.15)
@@ -63,15 +63,15 @@ public extension SynthPreset {
         p.modMatrix = [
             A.mod(.mpePressure, .cutoff, 0.55),
             A.mod(.mpeTimbre, .pwm1, 0.28),
-            A.mod(.mseg, .cutoff, 0.34),
-            A.mod(.lfo1, .pan, 0.24),
-            A.mod(.macro1, .resonance, 0.20)
+            A.mod(.mseg, .cutoff, 0.36),
+            A.mod(.lfo1, .pan, 0.26),
+            A.mod(.macro1, .resonance, 0.22)
         ]
         p.filter2Routing = .parallel
         p.filter2Type = .lowPass
-        p.filter2Cutoff = 3200
-        p.filter2Resonance = 0.12
-        p.filter2Balance = 0.40
+        p.filter2Cutoff = 3800
+        p.filter2Resonance = 0.14
+        p.filter2Balance = 0.45
         p.macro1 = 0.25
         p.mpeEnabled = true
         p.mpePitchBendRange = 48

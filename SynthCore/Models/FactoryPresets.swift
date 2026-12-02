@@ -108,17 +108,18 @@ public extension SynthPreset {
         p.sustain = 0.42
         p.release = 0.13
         p.filterType = .ladder
-        p.filterCutoff = 620
-        p.filterResonance = 0.38
-        p.filterDrive = 0.18
+        p.filterCutoff = 680
+        p.filterResonance = 0.56
+        p.filterResonanceComp = 0.52
+        p.filterDrive = 0.24
         p.filterEnvUseDedicatedADSR = true
-        p.filterEnvelopeAmount = 0.36
-        p.filterAttack = 0.003
+        p.filterEnvelopeAmount = 0.56
+        p.filterAttack = 0.002
         p.filterEnvHold = 0.008
-        p.filterDecay = 0.16
+        p.filterDecay = 0.18
         p.filterSustain = 0.14
-        p.filterRelease = 0.11
-        p.velocityToEnvAmount = 0.34
+        p.filterRelease = 0.12
+        p.velocityToEnvAmount = 0.42
         p.reverbMix = 0.08
         p.reverbRoomSize = 0.34
         p.masterVolume = 0.61
@@ -126,10 +127,10 @@ public extension SynthPreset {
         p.glideLegatoOnly = true
         p.voiceMode = .legato
         p.distortionEnabled = true
-        p.distortionType = .softClip
+        p.distortionType = .tubeSaturation
         p.distortionDrive = 0.20
-        p.distortionTone = 0.46
-        p.distortionMix = 0.16
+        p.distortionTone = 0.58
+        p.distortionMix = 0.18
         p.fxOrder = A.orderDirtLast
         p.stereoEnabled = true
         p.stereoMonoBassHz = 120
@@ -138,126 +139,140 @@ public extension SynthPreset {
         p.lfoRate = 0.45
         p.lfoTarget = .none
         p.modMatrix = [
-            A.mod(.env2, .pwm2, 0.28, curveShape: -0.35),
-            A.mod(.velocity, .resonance, 0.22),
-            A.mod(.lfo1, .cutoff, 0.30, via: .modWheel)
+            A.mod(.env2, .pwm2, 0.34, curveShape: -0.35),
+            A.mod(.velocity, .resonance, 0.24),
+            A.mod(.lfo1, .cutoff, 0.32, via: .modWheel)
         ]
     },
         A.make("Round Reese", .bass) { p in
         p.osc1Waveform = .sawtooth
         p.osc1Volume = 0.56
         p.osc1Octave = -1
-        p.osc1Detune = -7
+        p.osc1Detune = -8
         p.osc2Enabled = true
-        p.osc2Waveform = .sawtooth
+        p.osc2Waveform = .wavetable
+        p.osc2WavetableIndex = 2
+        p.osc2WavetableMorph = 0.36
         p.osc2Volume = 0.34
         p.osc2Octave = -1
-        p.osc2Detune = 8
+        p.osc2Detune = 9
         p.subOscVolume = 0.18
         p.subOscWaveform = .triangle
         p.fmRatioEnabled = true
         p.fmCoarse = 1
         p.fmFine = 0.015
-        p.fmAmount = 0.14
+        p.fmAmount = 0.18
         p.envelopeModel = .analog
-        p.attack = 0.014
+        p.attack = 0.012
         p.decay = 0.28
         p.sustain = 0.76
         p.release = 0.22
         p.filterType = .ladder
-        p.filterCutoff = 680
-        p.filterResonance = 0.26
-        p.filterDrive = 0.14
+        p.filterCutoff = 940
+        p.filterResonance = 0.32
+        p.filterResonanceComp = 0.48
+        p.filterDrive = 0.18
         p.filterEnvUseDedicatedADSR = true
-        p.filterEnvelopeAmount = 0.22
+        p.filterEnvelopeAmount = 0.34
         p.filterAttack = 0.008
         p.filterDecay = 0.22
-        p.filterSustain = 0.30
+        p.filterSustain = 0.34
         p.filterRelease = 0.18
         p.reverbMix = 0.08
         p.reverbRoomSize = 0.36
-        p.chorusMix = 0.12
+        p.chorusMix = 0.14
+        p.unisonVoices = 2
+        p.unisonDetune = 10
+        p.unisonSpread = 0.36
         p.masterVolume = 0.59
         p.voiceMode = .legato
         p.portamento = 0.055
         p.distortionEnabled = true
         p.distortionType = .tapeSaturation
         p.distortionDrive = 0.18
-        p.distortionTone = 0.44
-        p.distortionMix = 0.15
+        p.distortionTone = 0.54
+        p.distortionMix = 0.16
         p.filter2Routing = .serial
         p.filter2Type = .bandPass
-        p.filter2Cutoff = 1380
-        p.filter2Resonance = 0.26
-        p.filter2Balance = 0.56
+        p.filter2Cutoff = 1650
+        p.filter2Resonance = 0.32
+        p.filter2Balance = 0.58
         p.stereoEnabled = true
         p.stereoWidth = 1.25
         p.stereoMonoBassHz = 115
         p.character = .warm
         p.lfoEnabled = true
-        p.lfoRate = 0.28
+        p.lfoRate = 0.34
         p.lfoStereoPhase = 90
         p.lfoTarget = .none
         p.modMatrix = [
-            A.mod(.lfo1, .cutoff, 0.32),
+            A.mod(.lfo1, .cutoff, 0.34),
+            A.mod(.lfo1, .wtMorph2, 0.32),
             A.mod(.modWheel, .lfoRate, 0.35),
-            A.mod(.env2, .fm, 0.18)
+            A.mod(.env2, .fm, 0.22)
         ]
     },
         A.make("Wavetable Growl", .bass) { p in
         p.osc1Waveform = .wavetable
         p.osc1Volume = 0.58
         p.osc1Octave = -1
-        p.osc1WavetableMorph = 0.34
+        p.osc1WavetableMorph = 0.36
         p.osc1WavetableIndex = 1
         p.osc2Enabled = true
         p.osc2Waveform = .sawtooth
-        p.osc2Volume = 0.24
+        p.osc2Volume = 0.28
         p.osc2Octave = -1
-        p.osc2Detune = 6
+        p.osc2Detune = 7
         p.subOscVolume = 0.16
         p.subOscWaveform = .square
         p.fmRatioEnabled = true
         p.fmCoarse = 2
         p.fmFine = 0.02
-        p.fmAmount = 0.20
-        p.attack = 0.008
+        p.fmAmount = 0.26
+        p.attack = 0.006
         p.decay = 0.26
-        p.sustain = 0.68
+        p.sustain = 0.70
         p.release = 0.18
         p.filterType = .ladder
-        p.filterCutoff = 580
-        p.filterResonance = 0.32
-        p.filterDrive = 0.15
+        p.filterCutoff = 880
+        p.filterResonance = 0.36
+        p.filterResonanceComp = 0.50
+        p.filterDrive = 0.20
         p.filterEnvUseDedicatedADSR = true
-        p.filterEnvelopeAmount = 0.28
+        p.filterEnvelopeAmount = 0.48
         p.filterAttack = 0.004
         p.filterEnvHold = 0.008
         p.filterDecay = 0.18
-        p.filterSustain = 0.22
+        p.filterSustain = 0.26
         p.filterRelease = 0.14
-        p.velocityToCutoff = 0.28
+        p.velocityToCutoff = 0.30
+        p.velocityToEnvAmount = 0.38
         p.reverbMix = 0.08
         p.reverbRoomSize = 0.34
         p.masterVolume = 0.60
         p.voiceMode = .mono
         p.portamento = 0.03
         p.distortionEnabled = true
-        p.distortionType = .softClip
-        p.distortionDrive = 0.20
-        p.distortionTone = 0.48
-        p.distortionMix = 0.16
+        p.distortionType = .wavefolder
+        p.distortionOversampling = true
+        p.distortionDrive = 0.22
+        p.distortionTone = 0.58
+        p.distortionMix = 0.20
         p.busGlueEnabled = true
         p.stereoEnabled = true
         p.stereoMonoBassHz = 120
-        p.macro1 = 0.35
+        p.macro1 = 0.42
         p.lfoEnabled = true
-        p.lfoRate = 0.42
+        p.lfoRate = 0.85
         p.lfoTarget = .none
+        p.mseg = A.loopingMSEG(rate: 0.45, [
+            (0.0, -0.35, 0.0), (0.35, 0.75, -0.25), (0.72, -0.1, 0.2), (1.0, -0.35, 0.0)
+        ])
         p.modMatrix = [
-            A.mod(.macro1, .cutoff, 0.38),
-            A.mod(.lfo1, .wtMorph1, 0.34, via: .macro1),
-            A.mod(.env2, .fm, 0.20)
+            A.mod(.macro1, .cutoff, 0.40),
+            A.mod(.lfo1, .wtMorph1, 0.38),
+            A.mod(.mseg, .fm, 0.26),
+            A.mod(.env2, .fm, 0.22)
         ]
     },
         A.make("Muted Funk", .bass) { p in
@@ -268,27 +283,30 @@ public extension SynthPreset {
         p.osc1Detune = -3
         p.osc2Enabled = true
         p.osc2Waveform = .sawtooth
-        p.osc2Volume = 0.22
+        p.osc2Volume = 0.26
         p.osc2Octave = -1
         p.osc2Detune = 5
         p.subOscVolume = 0.15
         p.subOscWaveform = .square
+        p.fmRatioEnabled = true
+        p.fmCoarse = 3
+        p.fmAmount = 0.14
         p.envelopeModel = .analog
-        p.attack = 0.003
+        p.attack = 0.002
         p.decay = 0.15
-        p.sustain = 0.36
+        p.sustain = 0.38
         p.release = 0.10
-        p.filterCutoff = 840
-        p.filterResonance = 0.28
+        p.filterCutoff = 1150
+        p.filterResonance = 0.30
         p.filterEnvUseDedicatedADSR = true
-        p.filterEnvelopeAmount = 0.36
+        p.filterEnvelopeAmount = 0.54
         p.filterAttack = 0.002
         p.filterEnvHold = 0.010
         p.filterDecay = 0.11
         p.filterSustain = 0.14
         p.filterRelease = 0.09
-        p.velocityToCutoff = 0.28
-        p.velocityToEnvAmount = 0.38
+        p.velocityToCutoff = 0.32
+        p.velocityToEnvAmount = 0.42
         p.reverbMix = 0.08
         p.reverbRoomSize = 0.30
         p.masterVolume = 0.60
@@ -296,22 +314,23 @@ public extension SynthPreset {
         p.portamento = 0.02
         p.distortionEnabled = true
         p.distortionType = .tubeSaturation
-        p.distortionDrive = 0.16
-        p.distortionTone = 0.52
-        p.distortionMix = 0.14
+        p.distortionDrive = 0.18
+        p.distortionTone = 0.56
+        p.distortionMix = 0.16
         p.transientEnabled = true
-        p.transientAttack = 0.35
+        p.transientAttack = 0.40
         p.transientSustain = -0.18
         p.transientMix = 0.65
         p.busGlueEnabled = true
         p.stereoEnabled = true
         p.stereoMonoBassHz = 115
         p.lfoEnabled = true
-        p.lfoRate = 0.65
+        p.lfoRate = 0.72
         p.lfoTarget = .none
         p.modMatrix = [
-            A.mod(.env2, .pwm1, 0.28, curveShape: -0.40),
+            A.mod(.env2, .pwm1, 0.30, curveShape: -0.40),
             A.mod(.env2, .pitch1, 0.16, curveShape: -0.60),
+            A.mod(.env2, .fm, 0.20),
             A.mod(.lfo1, .pwm1, 0.32)
         ]
     },
@@ -375,35 +394,37 @@ public extension SynthPreset {
         p.osc1Volume = 0.56
         p.osc1Detune = -4
         p.osc2Enabled = true
-        p.osc2Waveform = .triangle
+        p.osc2Waveform = .sawtooth
         p.osc2Volume = 0.28
-        p.osc2Detune = 6
+        p.osc2Octave = 1
+        p.osc2Detune = 7
         p.subOscVolume = 0.10
         p.envelopeModel = .analog
-        p.attack = 0.014
+        p.attack = 0.012
         p.decay = 0.24
-        p.sustain = 0.72
+        p.sustain = 0.74
         p.release = 0.24
-        p.filterCutoff = 2100
+        p.filterCutoff = 2750
         p.filterResonance = 0.24
         p.filterEnvUseDedicatedADSR = true
-        p.filterEnvelopeAmount = 0.22
-        p.filterAttack = 0.006
+        p.filterEnvelopeAmount = 0.42
+        p.filterAttack = 0.005
         p.filterDecay = 0.18
-        p.filterSustain = 0.35
+        p.filterSustain = 0.38
         p.filterRelease = 0.20
-        p.velocityToCutoff = 0.24
+        p.velocityToCutoff = 0.28
         p.noiseColor = .pink
         p.lfoEnabled = true
         p.lfoRate = 5.1
         p.lfoDepth = 0.10
         p.lfoTarget = .pitch
         p.lfo2Enabled = true
-        p.lfo2Rate = 0.35
+        p.lfo2Rate = 0.45
+        p.lfo2StereoPhase = 140
         p.lfo2Target = .none
-        p.reverbMix = 0.14
-        p.reverbRoomSize = 0.42
-        p.delayMix = 0.12
+        p.reverbMix = 0.16
+        p.reverbRoomSize = 0.44
+        p.delayMix = 0.14
         p.delayTempoSync = true
         p.delaySyncDivision = .eighth
         p.delayPingPong = true
@@ -412,120 +433,131 @@ public extension SynthPreset {
         p.distortionEnabled = true
         p.distortionType = .tapeSaturation
         p.distortionDrive = 0.14
-        p.distortionTone = 0.46
-        p.distortionMix = 0.12
+        p.distortionTone = 0.56
+        p.distortionMix = 0.14
         p.analogDrift = 0.10
         p.character = .warm
         p.modMatrix = [
-            A.mod(.env1, .cutoff, 0.20),
-            A.mod(.env2, .noiseLevel, 0.16, curveShape: -0.45),
+            A.mod(.env1, .cutoff, 0.24),
+            A.mod(.env2, .noiseLevel, 0.18, curveShape: -0.45),
             A.mod(.lfo1, .finePitch, 0.16, via: .aftertouch),
-            A.mod(.lfo2, .pan, 0.32),
+            A.mod(.lfo2, .pan, 0.34),
             A.mod(.modWheel, .lfoDepth, 0.35)
         ]
     },
         A.make("Crystal Lead", .lead) { p in
         p.osc1Waveform = .wavetable
         p.osc1Volume = 0.54
-        p.osc1WavetableMorph = 0.26
+        p.osc1WavetableMorph = 0.30
         p.osc1WavetableIndex = 2
         p.osc2Enabled = true
         p.osc2Waveform = .sine
-        p.osc2Volume = 0.24
+        p.osc2Volume = 0.28
         p.osc2Octave = 1
-        p.osc2Detune = 5
+        p.osc2Detune = 6
         p.fmRatioEnabled = true
         p.fmCoarse = 3
         p.fmFine = 0.01
-        p.fmAmount = 0.16
-        p.attack = 0.006
+        p.fmAmount = 0.24
+        p.attack = 0.005
         p.decay = 0.24
-        p.sustain = 0.56
+        p.sustain = 0.62
         p.release = 0.28
-        p.filterCutoff = 2300
-        p.filterResonance = 0.22
+        p.filterCutoff = 4100
+        p.filterResonance = 0.34
         p.filterEnvUseDedicatedADSR = true
-        p.filterEnvelopeAmount = 0.22
-        p.filterAttack = 0.004
+        p.filterEnvelopeAmount = 0.36
+        p.filterAttack = 0.003
         p.filterDecay = 0.18
-        p.filterSustain = 0.28
+        p.filterSustain = 0.34
         p.filterRelease = 0.22
-        p.velocityToCutoff = 0.26
-        p.reverbMix = 0.14
-        p.reverbRoomSize = 0.42
-        p.delayMix = 0.12
+        p.velocityToCutoff = 0.30
+        p.reverbMix = 0.18
+        p.reverbRoomSize = 0.44
+        p.reverbShimmer = 0.14
+        p.delayMix = 0.14
         p.delayTime = 0.26
         p.delayFeedback = 0.18
         p.analogDrift = 0.08
-        p.masterVolume = 0.52
+        p.masterVolume = 0.54
+        p.character = .air
         p.eqEnabled = true
-        p.eqLowGain = -2
-        p.eqMidGain = 1
-        p.eqHighGain = 1.5
+        p.eqLowFreq = 110
+        p.eqLowGain = -1.5
+        p.eqMidFreq = 380
+        p.eqMidGain = -1.8
+        p.eqHighFreq = 6200
+        p.eqHighGain = 3.2
         p.lfoEnabled = true
-        p.lfoRate = 0.32
+        p.lfoRate = 0.42
+        p.lfoStereoPhase = 135
         p.lfoTarget = .none
         p.lfo2Enabled = true
         p.lfo2Rate = 5.2
         p.lfo2Depth = 0.11
         p.lfo2Target = .pitch
         p.modMatrix = [
-            A.mod(.lfo1, .wtMorph1, 0.34),
-            A.mod(.env2, .fm, 0.20)
+            A.mod(.lfo1, .wtMorph1, 0.36),
+            A.mod(.env2, .fm, 0.26),
+            A.mod(.lfo1, .pan, 0.24)
         ]
     },
         A.make("Warm Mono", .lead) { p in
         p.osc1Waveform = .sawtooth
         p.osc1Volume = 0.56
-        p.osc1Detune = -3
+        p.osc1Detune = -4
         p.osc2Enabled = true
         p.osc2Waveform = .square
-        p.osc2Volume = 0.26
-        p.osc2Detune = 5
-        p.osc2PulseWidth = 0.38
+        p.osc2Volume = 0.30
+        p.osc2Detune = 6
+        p.osc2PulseWidth = 0.36
+        p.oscSyncEnabled = true
         p.subOscVolume = 0.12
         p.envelopeModel = .analog
-        p.attack = 0.008
+        p.attack = 0.006
         p.decay = 0.22
-        p.sustain = 0.72
+        p.sustain = 0.74
         p.release = 0.18
         p.filterType = .ladder
-        p.filterCutoff = 1540
-        p.filterResonance = 0.28
-        p.filterDrive = 0.16
+        p.filterCutoff = 2550
+        p.filterResonance = 0.30
+        p.filterResonanceComp = 0.46
+        p.filterDrive = 0.18
         p.filterEnvUseDedicatedADSR = true
-        p.filterEnvelopeAmount = 0.26
-        p.filterAttack = 0.004
+        p.filterEnvelopeAmount = 0.42
+        p.filterAttack = 0.003
         p.filterDecay = 0.18
-        p.filterSustain = 0.32
+        p.filterSustain = 0.36
         p.filterRelease = 0.16
-        p.velocityToCutoff = 0.25
-        p.reverbMix = 0.12
-        p.reverbRoomSize = 0.38
-        p.delayMix = 0.11
+        p.velocityToCutoff = 0.28
+        p.reverbMix = 0.14
+        p.reverbRoomSize = 0.40
+        p.delayMix = 0.13
         p.delayTempoSync = true
         p.delaySyncDivision = .eighth
         p.delayPingPong = true
         p.delayFeedback = 0.18
-        p.masterVolume = 0.60
+        p.masterVolume = 0.58
         p.portamento = 0.065
         p.voiceMode = .mono
         p.distortionEnabled = true
         p.distortionType = .tapeSaturation
-        p.distortionDrive = 0.16
-        p.distortionTone = 0.44
-        p.distortionMix = 0.14
+        p.distortionDrive = 0.18
+        p.distortionTone = 0.52
+        p.distortionMix = 0.16
         p.analogDrift = 0.12
         p.character = .warm
         p.lfoEnabled = true
-        p.lfoRate = 0.34
+        p.lfoRate = 0.42
+        p.lfoStereoPhase = 110
         p.lfoTarget = .none
         p.lfo2Enabled = true
         p.lfo2Rate = 5.0
         p.lfo2Depth = 0.10
         p.lfo2Target = .pitch
         p.modMatrix = [
-            A.mod(.lfo1, .pwm2, 0.32)
+            A.mod(.lfo1, .pwm2, 0.34),
+            A.mod(.env2, .pitch2, 0.28, curveShape: -0.35)
         ]
     },
         A.make("Arp Cascade", .lead) { p in
@@ -535,27 +567,27 @@ public extension SynthPreset {
         p.osc1Detune = -3
         p.osc2Enabled = true
         p.osc2Waveform = .sawtooth
-        p.osc2Volume = 0.24
+        p.osc2Volume = 0.30
         p.osc2Octave = 1
-        p.osc2Detune = 6
+        p.osc2Detune = 7
         p.subOscVolume = 0.10
         p.oscSyncEnabled = true
-        p.attack = 0.005
+        p.attack = 0.004
         p.decay = 0.16
-        p.sustain = 0.38
+        p.sustain = 0.40
         p.release = 0.14
-        p.filterCutoff = 1880
-        p.filterResonance = 0.24
+        p.filterCutoff = 2850
+        p.filterResonance = 0.26
         p.filterEnvUseDedicatedADSR = true
-        p.filterEnvelopeAmount = 0.30
-        p.filterAttack = 0.003
+        p.filterEnvelopeAmount = 0.52
+        p.filterAttack = 0.002
         p.filterDecay = 0.14
-        p.filterSustain = 0.20
+        p.filterSustain = 0.22
         p.filterRelease = 0.12
-        p.velocityToCutoff = 0.28
-        p.reverbMix = 0.10
-        p.reverbRoomSize = 0.38
-        p.delayMix = 0.14
+        p.velocityToCutoff = 0.30
+        p.reverbMix = 0.12
+        p.reverbRoomSize = 0.40
+        p.delayMix = 0.16
         p.delayTempoSync = true
         p.delaySyncDivision = .eighthD
         p.delayPingPong = true
@@ -575,60 +607,63 @@ public extension SynthPreset {
         )
         p.distortionEnabled = true
         p.distortionType = .softClip
-        p.distortionDrive = 0.14
-        p.distortionMix = 0.12
+        p.distortionDrive = 0.16
+        p.distortionMix = 0.14
         p.lfoEnabled = true
-        p.lfoRate = 0.24
+        p.lfoRate = 0.38
+        p.lfoStereoPhase = 125
         p.lfoTarget = .none
         p.modMatrix = [
-            A.mod(.env2, .pitch2, 0.24, curveShape: -0.30),
+            A.mod(.env2, .pitch2, 0.38, curveShape: -0.35),
             A.mod(.lfo1, .pwm1, 0.34)
         ]
     },
         A.make("Supersaw Soft", .lead) { p in
         p.osc1Waveform = .sawtooth
         p.osc1Volume = 0.52
-        p.osc1Detune = -6
+        p.osc1Detune = -7
         p.osc2Enabled = true
         p.osc2Waveform = .sawtooth
         p.osc2Volume = 0.34
-        p.osc2Detune = 8
+        p.osc2Octave = 1
+        p.osc2Detune = 9
         p.subOscVolume = 0.10
         p.envelopeModel = .analog
-        p.attack = 0.016
+        p.attack = 0.012
         p.decay = 0.24
-        p.sustain = 0.72
+        p.sustain = 0.74
         p.release = 0.26
-        p.filterCutoff = 1920
+        p.filterCutoff = 2950
         p.filterResonance = 0.22
         p.filterEnvUseDedicatedADSR = true
-        p.filterEnvelopeAmount = 0.24
-        p.filterAttack = 0.006
+        p.filterEnvelopeAmount = 0.38
+        p.filterAttack = 0.005
         p.filterDecay = 0.20
-        p.filterSustain = 0.35
+        p.filterSustain = 0.38
         p.filterRelease = 0.20
-        p.velocityToCutoff = 0.24
-        p.reverbMix = 0.14
+        p.velocityToCutoff = 0.28
+        p.reverbMix = 0.16
         p.reverbRoomSize = 0.46
-        p.chorusMix = 0.14
-        p.masterVolume = 0.53
+        p.reverbShimmer = 0.10
+        p.chorusMix = 0.15
+        p.masterVolume = 0.54
         p.unisonVoices = 2
-        p.unisonDetune = 8
-        p.unisonSpread = 0.40
+        p.unisonDetune = 12
+        p.unisonSpread = 0.52
         p.distortionEnabled = true
         p.distortionType = .softClip
         p.distortionDrive = 0.14
-        p.distortionTone = 0.52
+        p.distortionTone = 0.58
         p.distortionMix = 0.12
         p.stereoEnabled = true
         p.stereoWidth = 1.26
         p.lfoEnabled = true
-        p.lfoRate = 0.22
+        p.lfoRate = 0.28
         p.lfoStereoPhase = 120
         p.lfoTarget = .none
         p.modMatrix = [
-            A.mod(.lfo1, .cutoff, 0.30),
-            A.mod(.lfo1, .unisonDetune, 0.20, via: .modWheel)
+            A.mod(.lfo1, .cutoff, 0.32),
+            A.mod(.lfo1, .unisonDetune, 0.22, via: .modWheel)
         ]
     },
         A.make("PWM Whisper", .lead) { p in
@@ -683,29 +718,37 @@ public extension SynthPreset {
     private static let padPresets: [SynthPreset] = [
         A.make("Cloud Bed", .pad) { p in
         p.osc1Waveform = .triangle
-        p.osc1Volume = 0.46
+        p.osc1Volume = 0.44
         p.osc1Detune = -3
         p.osc2Enabled = true
-        p.osc2Waveform = .sine
+        p.osc2Waveform = .wavetable
+        p.osc2WavetableIndex = 4
+        p.osc2WavetableMorph = 0.32
         p.osc2Volume = 0.30
-        p.osc2Detune = 4
-        p.attack = 0.55
+        p.osc2Octave = 1
+        p.osc2Detune = 5
+        p.attack = 0.52
         p.ampDelay = 0.015
         p.decay = 0.50
         p.sustain = 0.85
         p.release = 1.35
-        p.filterCutoff = 1520
-        p.filterResonance = 0.12
+        p.filterCutoff = 2850
+        p.filterResonance = 0.14
         p.filterEnvUseDedicatedADSR = true
-        p.filterEnvelopeAmount = 0.16
+        p.filterEnvelopeAmount = 0.22
         p.filterEnvDelay = 0.030
-        p.filterAttack = 0.40
+        p.filterAttack = 0.38
         p.filterDecay = 0.55
-        p.filterSustain = 0.55
+        p.filterSustain = 0.58
         p.filterRelease = 1.10
-        p.reverbMix = 0.18
-        p.reverbRoomSize = 0.50
-        p.chorusMix = 0.16
+        p.dspReverbEnabled = true
+        p.reverbMix = 0.24
+        p.reverbRoomSize = 0.52
+        p.reverbPreDelayMs = 30
+        p.reverbModulation = 0.62
+        p.reverbShimmer = 0.20
+        p.chorusMix = 0.18
+        p.chorusMode = .ensemble
         p.sceneHPFEnabled = true
         p.sceneHPFFrequency = 105
         p.masterVolume = 0.35
@@ -721,43 +764,55 @@ public extension SynthPreset {
         p.mseg = A.loopingMSEG(rate: 0.14, [
             (0.0, 0.0, 0.0), (0.28, 0.75, -0.3), (0.58, -0.35, 0.25), (0.82, 0.55, -0.2), (1.0, 0.0, 0.2)
         ], continuous: true)
+        p.mseg2 = A.loopingMSEG(rate: 0.19, [
+            (0.0, -0.25, 0.0), (0.45, 0.65, -0.2), (0.80, 0.15, 0.2), (1.0, -0.25, 0.0)
+        ], continuous: true)
         p.modMatrix = [
             A.mod(.macro2, .amp, 0.20),
-            A.mod(.mseg, .cutoff, 0.34),
-            A.mod(.lfo1, .pan, 0.24)
+            A.mod(.mseg, .cutoff, 0.36),
+            A.mod(.mseg2, .wtMorph2, 0.36),
+            A.mod(.lfo1, .pan, 0.26)
         ]
     },
         A.make("Glass Horizon", .pad) { p in
         p.osc1Waveform = .wavetable
         p.osc1Volume = 0.44
-        p.osc1WavetableMorph = 0.22
+        p.osc1WavetableMorph = 0.24
         p.osc1WavetableIndex = 1
         p.osc2Enabled = true
         p.osc2Waveform = .sine
-        p.osc2Volume = 0.26
+        p.osc2Volume = 0.28
         p.osc2Octave = 1
-        p.osc2Detune = 4
-        p.attack = 0.58
+        p.osc2Detune = 5
+        p.fmRatioEnabled = true
+        p.fmCoarse = 3
+        p.fmAmount = 0.14
+        p.attack = 0.52
         p.decay = 0.55
-        p.sustain = 0.82
+        p.sustain = 0.84
         p.release = 1.40
-        p.filterCutoff = 2250
-        p.filterResonance = 0.14
+        p.filterCutoff = 3800
+        p.filterResonance = 0.16
         p.filterEnvUseDedicatedADSR = true
-        p.filterEnvelopeAmount = 0.16
+        p.filterEnvelopeAmount = 0.22
         p.filterEnvDelay = 0.025
-        p.filterAttack = 0.45
+        p.filterAttack = 0.42
         p.filterDecay = 0.55
-        p.filterSustain = 0.50
+        p.filterSustain = 0.54
         p.filterRelease = 1.15
         p.lfoEnabled = true
         p.lfoRate = 0.14
         p.lfoStereoPhase = 140
         p.lfoDepth = 0.12
         p.lfoTarget = .none
-        p.reverbMix = 0.18
-        p.reverbRoomSize = 0.50
-        p.chorusMix = 0.16
+        p.dspReverbEnabled = true
+        p.reverbMix = 0.26
+        p.reverbRoomSize = 0.52
+        p.reverbPreDelayMs = 32
+        p.reverbModulation = 0.64
+        p.reverbShimmer = 0.22
+        p.chorusMix = 0.18
+        p.chorusMode = .ensemble
         p.sceneHPFEnabled = true
         p.sceneHPFFrequency = 120
         p.masterVolume = 0.35
@@ -765,6 +820,7 @@ public extension SynthPreset {
         p.phaserMode = .phaser2
         p.phaserMix = 0.12
         p.phaserRate = 0.10
+        p.character = .air
         p.stereoEnabled = true
         p.stereoWidth = 1.24
         p.stereoHaasMs = 3.5
@@ -772,8 +828,9 @@ public extension SynthPreset {
             (0.0, -0.2, 0.0), (0.30, 0.7, -0.25), (0.65, 0.25, 0.2), (0.85, 0.85, -0.2), (1.0, -0.2, 0.2)
         ], continuous: true)
         p.modMatrix = [
-            A.mod(.mseg, .wtMorph1, 0.36),
-            A.mod(.lfo1, .pan, 0.24),
+            A.mod(.mseg, .wtMorph1, 0.38),
+            A.mod(.lfo1, .pan, 0.26),
+            A.mod(.env1, .fm, 0.18),
             A.mod(.modWheel, .cutoff, 0.28)
         ]
     },
@@ -781,34 +838,40 @@ public extension SynthPreset {
         p.osc1Waveform = .sawtooth
         p.osc1Volume = 0.40
         p.osc1Octave = -1
-        p.osc1Detune = -3
+        p.osc1Detune = -4
         p.osc2Enabled = true
         p.osc2Waveform = .sawtooth
-        p.osc2Volume = 0.30
-        p.osc2Detune = 6
-        p.attack = 0.54
+        p.osc2Volume = 0.32
+        p.osc2Detune = 7
+        p.attack = 0.50
         p.decay = 0.48
         p.sustain = 0.86
         p.release = 1.35
         p.filterType = .ladder
-        p.filterCutoff = 1220
-        p.filterResonance = 0.18
-        p.filterDrive = 0.10
+        p.filterCutoff = 2450
+        p.filterResonance = 0.20
+        p.filterResonanceComp = 0.42
+        p.filterDrive = 0.12
         p.filterEnvUseDedicatedADSR = true
-        p.filterEnvelopeAmount = 0.18
+        p.filterEnvelopeAmount = 0.26
         p.filterEnvDelay = 0.025
-        p.filterAttack = 0.42
+        p.filterAttack = 0.40
         p.filterDecay = 0.52
-        p.filterSustain = 0.52
+        p.filterSustain = 0.54
         p.filterRelease = 1.10
         p.lfoEnabled = true
         p.lfoRate = 0.10
         p.lfoDepth = 0.10
         p.lfoStereoPhase = 120
         p.lfoTarget = .pitch
-        p.reverbMix = 0.18
+        p.dspReverbEnabled = true
+        p.reverbMix = 0.24
         p.reverbRoomSize = 0.50
-        p.chorusMix = 0.16
+        p.reverbPreDelayMs = 28
+        p.reverbModulation = 0.55
+        p.reverbShimmer = 0.12
+        p.chorusMix = 0.18
+        p.chorusMode = .ensemble
         p.sceneHPFEnabled = true
         p.sceneHPFFrequency = 100
         p.masterVolume = 0.35
@@ -823,7 +886,7 @@ public extension SynthPreset {
         ], continuous: true)
         p.modMatrix = [
             A.mod(.mseg, .cutoff, 0.42),
-            A.mod(.lfo1, .pan, 0.24)
+            A.mod(.lfo1, .pan, 0.26)
         ]
     },
         A.make("Noir Pad", .pad) { p in
@@ -928,39 +991,50 @@ public extension SynthPreset {
         p.osc1WavetableMorph = 0.28
         p.osc1WavetableIndex = 2
         p.osc2Enabled = true
-        p.osc2Waveform = .sine
-        p.osc2Volume = 0.24
+        p.osc2Waveform = .sawtooth
+        p.osc2Octave = 1
+        p.osc2Volume = 0.26
         p.osc2Detune = 5
-        p.attack = 0.62
+        p.attack = 0.56
         p.decay = 0.55
         p.sustain = 0.85
         p.release = 1.45
-        p.filterCutoff = 1200
-        p.filterResonance = 0.14
+        p.filterCutoff = 2650
+        p.filterResonance = 0.16
         p.filterEnvUseDedicatedADSR = true
-        p.filterEnvelopeAmount = 0.15
+        p.filterEnvelopeAmount = 0.24
         p.filterEnvDelay = 0.030
-        p.filterAttack = 0.48
+        p.filterAttack = 0.44
         p.filterDecay = 0.60
-        p.filterSustain = 0.52
+        p.filterSustain = 0.54
         p.filterRelease = 1.20
         p.lfoEnabled = true
         p.lfoRate = 0.08
         p.lfoDepth = 0.12
         p.lfoStereoPhase = 145
         p.lfoTarget = .filter
-        p.reverbMix = 0.18
-        p.reverbRoomSize = 0.50
-        p.chorusMix = 0.16
+        p.dspReverbEnabled = true
+        p.reverbMix = 0.24
+        p.reverbRoomSize = 0.52
+        p.reverbPreDelayMs = 30
+        p.reverbModulation = 0.60
+        p.reverbShimmer = 0.18
+        p.chorusMix = 0.18
+        p.chorusMode = .ensemble
         p.sceneHPFEnabled = true
         p.sceneHPFFrequency = 105
-        p.masterVolume = 0.33
+        p.masterVolume = 0.34
+        p.character = .air
         p.stereoEnabled = true
         p.stereoWidth = 1.24
         p.stereoHaasMs = 4.0
+        p.mseg = A.loopingMSEG(rate: 0.14, [
+            (0.0, -0.35, 0.0), (0.38, 0.75, -0.25), (0.72, 0.10, 0.2), (1.0, -0.35, 0.15)
+        ], continuous: true)
         p.modMatrix = [
-            A.mod(.lfo1, .wtMorph1, 0.40),
-            A.mod(.lfo1, .pan, 0.22)
+            A.mod(.lfo1, .wtMorph1, 0.42),
+            A.mod(.mseg, .cutoff, 0.34),
+            A.mod(.lfo1, .pan, 0.26)
         ]
     },
     ]
@@ -1112,36 +1186,41 @@ public extension SynthPreset {
         p.osc2Waveform = .sine
         p.osc2Volume = 0.28
         p.osc2Octave = 1
-        p.osc2Detune = 3
+        p.osc2Detune = 4
         p.fmRatioEnabled = true
         p.fmCoarse = 4
         p.fmFine = 0.025
-        p.fmAmount = 0.26
-        p.attack = 0.003
+        p.fmAmount = 0.28
+        p.attack = 0.002
         p.decay = 0.72
-        p.sustain = 0.16
+        p.sustain = 0.18
         p.release = 0.55
-        p.filterCutoff = 3800
-        p.filterResonance = 0.10
+        p.filterCutoff = 4400
+        p.filterResonance = 0.12
         p.filterEnvUseDedicatedADSR = true
-        p.filterEnvelopeAmount = 0.22
+        p.filterEnvelopeAmount = 0.32
         p.filterAttack = 0.002
-        p.filterDecay = 0.30
-        p.filterSustain = 0.15
+        p.filterDecay = 0.32
+        p.filterSustain = 0.18
         p.filterRelease = 0.30
-        p.velocityToCutoff = 0.28
-        p.reverbMix = 0.16
-        p.reverbRoomSize = 0.44
+        p.velocityToCutoff = 0.30
+        p.dspReverbEnabled = true
+        p.reverbMix = 0.18
+        p.reverbRoomSize = 0.46
+        p.reverbPreDelayMs = 24
+        p.reverbModulation = 0.42
+        p.reverbShimmer = 0.16
         p.chorusMix = 0.16
-        p.masterVolume = 0.45
+        p.masterVolume = 0.46
         p.lfoEnabled = true
-        p.lfoRate = 0.40
+        p.lfoRate = 0.48
+        p.lfoStereoPhase = 140
         p.lfoTarget = .none
-        p.character = .bright
+        p.character = .air
         p.modMatrix = [
-            A.mod(.velocity, .fm, 0.32, curveShape: -0.20),
-            A.mod(.env2, .fm, 0.22),
-            A.mod(.lfo1, .pan, 0.30),
+            A.mod(.velocity, .fm, 0.34, curveShape: -0.20),
+            A.mod(.env2, .fm, 0.26),
+            A.mod(.lfo1, .pan, 0.32),
             A.mod(.velocity, .amp, 0.26)
         ]
     },
@@ -1433,27 +1512,34 @@ public extension SynthPreset {
         p.osc2Enabled = true
         p.osc2Waveform = .sawtooth
         p.osc2Volume = 0.30
-        p.osc2Detune = 5
-        p.attack = 0.32
+        p.osc2Octave = 1
+        p.osc2Detune = 6
+        p.attack = 0.28
         p.ampDelay = 0.020
         p.decay = 0.38
         p.sustain = 0.85
         p.release = 0.80
         p.filterType = .ladder
-        p.filterCutoff = 1450
-        p.filterResonance = 0.12
+        p.filterCutoff = 2650
+        p.filterResonance = 0.16
+        p.filterResonanceComp = 0.36
         p.filterDrive = 0.08
         p.filterEnvUseDedicatedADSR = true
-        p.filterEnvelopeAmount = 0.16
+        p.filterEnvelopeAmount = 0.24
         p.filterEnvDelay = 0.040
-        p.filterAttack = 0.24
+        p.filterAttack = 0.22
         p.filterDecay = 0.40
-        p.filterSustain = 0.55
+        p.filterSustain = 0.58
         p.filterRelease = 0.65
-        p.velocityToCutoff = 0.18
-        p.reverbMix = 0.18
+        p.velocityToCutoff = 0.22
+        p.dspReverbEnabled = true
+        p.reverbMix = 0.22
         p.reverbRoomSize = 0.48
-        p.chorusMix = 0.16
+        p.reverbPreDelayMs = 28
+        p.reverbModulation = 0.56
+        p.reverbShimmer = 0.12
+        p.chorusMix = 0.18
+        p.chorusMode = .ensemble
         p.sceneHPFEnabled = true
         p.sceneHPFFrequency = 110
         p.masterVolume = 0.34
@@ -1473,7 +1559,7 @@ public extension SynthPreset {
         ], continuous: true)
         p.modMatrix = [
             A.mod(.macro1, .cutoff, 0.25),
-            A.mod(.mseg, .cutoff, 0.32),
+            A.mod(.mseg, .cutoff, 0.34),
             A.mod(.modWheel, .lfoDepth, 0.30)
         ]
     },
@@ -1483,30 +1569,35 @@ public extension SynthPreset {
         p.osc1Octave = -1
         p.osc1Detune = -3
         p.osc2Enabled = true
-        p.osc2Waveform = .triangle
-        p.osc2Volume = 0.22
+        p.osc2Waveform = .sawtooth
+        p.osc2Volume = 0.24
         p.osc2Octave = -1
-        p.osc2Detune = 4
-        p.attack = 0.22
+        p.osc2Detune = 5
+        p.attack = 0.20
         p.ampDelay = 0.015
         p.decay = 0.34
         p.sustain = 0.82
         p.release = 0.65
         p.filterType = .ladder
-        p.filterCutoff = 920
-        p.filterResonance = 0.16
+        p.filterCutoff = 1480
+        p.filterResonance = 0.20
+        p.filterResonanceComp = 0.44
         p.filterDrive = 0.12
         p.filterEnvUseDedicatedADSR = true
-        p.filterEnvelopeAmount = 0.20
+        p.filterEnvelopeAmount = 0.28
         p.filterEnvDelay = 0.035
         p.filterAttack = 0.16
         p.filterDecay = 0.32
-        p.filterSustain = 0.48
+        p.filterSustain = 0.50
         p.filterRelease = 0.45
-        p.velocityToCutoff = 0.22
-        p.reverbMix = 0.17
+        p.velocityToCutoff = 0.24
+        p.dspReverbEnabled = true
+        p.reverbMix = 0.20
         p.reverbRoomSize = 0.44
-        p.chorusMix = 0.15
+        p.reverbPreDelayMs = 26
+        p.reverbModulation = 0.52
+        p.chorusMix = 0.16
+        p.chorusMode = .ensemble
         p.sceneHPFEnabled = true
         p.sceneHPFFrequency = 95
         p.masterVolume = 0.35
@@ -1520,8 +1611,8 @@ public extension SynthPreset {
             (0.0, -0.2, 0.0), (0.38, 0.75, -0.25), (0.75, 0.1, 0.2), (1.0, -0.2, 0.15)
         ], continuous: true)
         p.modMatrix = [
-            A.mod(.mseg, .cutoff, 0.32),
-            A.mod(.env1, .cutoff, 0.18),
+            A.mod(.mseg, .cutoff, 0.34),
+            A.mod(.env1, .cutoff, 0.20),
             A.mod(.modWheel, .lfoDepth, 0.30)
         ]
     },
@@ -1531,28 +1622,32 @@ public extension SynthPreset {
         p.osc1Octave = 1
         p.osc1Detune = -4
         p.osc2Enabled = true
-        p.osc2Waveform = .triangle
-        p.osc2Volume = 0.26
+        p.osc2Waveform = .sawtooth
+        p.osc2Volume = 0.28
         p.osc2Octave = 1
-        p.osc2Detune = 6
-        p.attack = 0.28
+        p.osc2Detune = 7
+        p.attack = 0.24
         p.ampDelay = 0.020
         p.decay = 0.35
-        p.sustain = 0.82
+        p.sustain = 0.84
         p.release = 0.72
-        p.filterCutoff = 2250
-        p.filterResonance = 0.10
+        p.filterCutoff = 3650
+        p.filterResonance = 0.14
         p.filterEnvUseDedicatedADSR = true
-        p.filterEnvelopeAmount = 0.16
+        p.filterEnvelopeAmount = 0.24
         p.filterEnvDelay = 0.040
-        p.filterAttack = 0.22
+        p.filterAttack = 0.20
         p.filterDecay = 0.36
-        p.filterSustain = 0.55
+        p.filterSustain = 0.58
         p.filterRelease = 0.60
-        p.velocityToCutoff = 0.18
-        p.reverbMix = 0.18
+        p.velocityToCutoff = 0.22
+        p.dspReverbEnabled = true
+        p.reverbMix = 0.24
         p.reverbRoomSize = 0.48
-        p.chorusMix = 0.16
+        p.reverbPreDelayMs = 30
+        p.reverbModulation = 0.58
+        p.reverbShimmer = 0.16
+        p.chorusMix = 0.18
         p.chorusMode = .ensemble
         p.sceneHPFEnabled = true
         p.sceneHPFFrequency = 135
@@ -1561,7 +1656,7 @@ public extension SynthPreset {
         p.stereoWidth = 1.26
         p.stereoHaasMs = 4.0
         p.analogDrift = 0.12
-        p.character = .bright
+        p.character = .air
         p.lfoEnabled = true
         p.lfoRate = 5.0
         p.lfoDepth = 0.06
@@ -1572,7 +1667,7 @@ public extension SynthPreset {
         ], continuous: true)
         p.modMatrix = [
             A.mod(.mseg, .cutoff, 0.34),
-            A.mod(.lfo1, .pan, 0.20)
+            A.mod(.lfo1, .pan, 0.24)
         ]
     },
         A.make("Tremolo Strings", .strings) { p in

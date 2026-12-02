@@ -860,18 +860,49 @@ extension FactoryAuthoring {
     static let driftRange: ClosedRange<Float> = 0.05...0.20
     static let driftSteps: [Float] = [0.08, 0.10, 0.12, 0.14, 0.16]
 
-    /// SYNT_44: runs after `periodicMotion`. Values only.
-    /// Character: Pad/Bass `.off` → `.warm`, Lead `.off` → `.warm`; Bright/Crystal/Glass/Air-named → `.bright`;
-    /// Hard-named bass/lead keep `.off`. Drift: Bass/Lead/Pad outside [0.05, 0.20] get a staggered
-    /// 0.08–0.16 value (formant slots skipped); any factory drift above 0.20 is capped to 0.20.
+    /// SYNT_44 + Studio air/bright balance: runs after `periodicMotion`.
+    /// Preserves `.warm >= 50%` on Pad and `>= 40%` on Bass while freeing bright/modern Pads,
+    /// Basses, Leads, Keys, Plucks, Strings, Brass, Arp, and FX from the 7 kHz `.warm` blanket
+    /// onto crisp `.bright` and silky `.air` contours.
     static func warmDrift(_ p: inout SynthPreset, index i: Int, salt: Int) {
         guard !["Init", "Default", "Template"].contains(p.name) else { return }
         let c = p.category
         if p.analogDrift > driftRange.upperBound { p.analogDrift = driftRange.upperBound }
-        guard c == .pad || c == .bass || c == .lead else { return }
-        if p.character == .off && !(c != .pad && has(p, hardWords)) {
-            p.character = has(p, brightWords) ? .bright : .warm
+
+        let preferWarm = has(p, softWords) || has(p, darkWords) || has(p, ["analog", "tape", "vhs", "vinyl", "lo-fi", "lofi", "cello", "tuba", "viola", "ocean", "whale"])
+        let preferAir = has(p, airCharacterWords) || has(p, ["aurora", "interstellar", "celestial", "solar", "tidal", "horizon", "vocal", "soprano", "heaven", "dream", "halo", "plucked"])
+
+        switch c {
+        case .pad:
+            if !preferWarm && !has(p, ["choir", "throat", "bed", "swell", "brass"]) && (preferAir || (i + salt) % 2 == 1) {
+                p.character = preferAir || has(p, ["crystal", "glass", "shimmer", "cathedral", "star", "aurora"]) ? .air : .bright
+            } else if p.character == .off {
+                p.character = has(p, brightWords) ? .bright : .warm
+            }
+        case .bass:
+            let modernBass = has(p, ["acid", "303", "fm", "sync", "reese", "cyber", "techno", "metallic", "serial", "growl", "grit", "slap", "snap", "pluck"])
+            if modernBass && !preferWarm {
+                p.character = has(p, ["glass", "serial", "fm", "crystal"]) ? .air : .bright
+            } else if p.character == .off && !has(p, hardWords) {
+                p.character = (i + salt) % 3 == 0 ? .bright : .warm
+            }
+        case .lead:
+            if preferWarm {
+                p.character = .warm
+            } else if !has(p, hardWords) {
+                p.character = preferAir || has(p, ["lead"]) && has(p, brightWords) ? .air : .bright
+            } else if p.character == .off {
+                p.character = .bright
+            }
+        case .keys, .pluck, .strings, .brass, .arp, .fx:
+            if preferWarm {
+                p.character = .warm
+            } else if p.character == .off || (p.character == .warm && !has(p, softWords)) {
+                p.character = (preferAir || c == .strings || c == .fx) ? .air : .bright
+            }
         }
+
+        guard c == .pad || c == .bass || c == .lead else { return }
         if !driftRange.contains(p.analogDrift) && p.filterType != .formant {
             p.analogDrift = driftSteps[(i + salt) % driftSteps.count]
         }
@@ -899,16 +930,74 @@ extension FactoryAuthoring {
         "Flange Harp", "Steel Spark",
     ]
 
-    /// SYNT_45: runs after `warmDrift`. Values only.
-    /// Non-formant, non-Dark/Bright-named misses are clamped into the category cutoff band near
-    /// the nearest edge with an index-salted stagger (identity wins). Then curated slots flip to `.comb`;
-    /// the engine's comb tunes its delay from cutoff, so cutoff mod rows stay live.
+    /// SYNT_45 + Open Clarity Lift: lifts dark/muffled non-exempt cutoffs into the vibrant upper
+    /// region of each category band (respecting dark/sub/comb/formant/bandPass identities)
+    /// before enforcing the SYNT_45 category bands and comb slots.
     static func filterBody(_ p: inout SynthPreset, index i: Int, salt: Int) {
         guard !["Init", "Default", "Template"].contains(p.name) else { return }
+        let frac = Float((Double(i + salt + 1) * 0.618_033_988_75).truncatingRemainder(dividingBy: 1))
         let exempt = p.filterType == .formant || has(p, darkWords) || has(p, brightWords)
+        let keepLowOrFixed = p.filterType == .formant || p.filterType == .comb || combNames.contains(p.name)
+            || p.filterType == .bandPass || has(p, darkWords)
+            || has(p, ["808", "sub", "tuba", "oceanwhale", "dystopia"])
+
+        if !keepLowOrFixed {
+            switch p.category {
+            case .lead:
+                if has(p, brightWords + ["hyper", "screamer", "supersaw", "soprano", "whistle", "cyber", "fifth"]) && p.filterCutoff < 3350 {
+                    p.filterCutoff = (3350 + 1100 * frac).rounded()
+                } else if p.filterCutoff < 2450 {
+                    p.filterCutoff = (2450 + 700 * frac).rounded()
+                }
+            case .pad:
+                if p.filterCutoff < 2350 {
+                    p.filterCutoff = (2350 + 1650 * frac).rounded()
+                }
+            case .strings:
+                if has(p, ["cello"]) {
+                    if p.filterCutoff < 1400 { p.filterCutoff = (1400 + 350 * frac).rounded() }
+                } else if p.filterCutoff < 2450 {
+                    p.filterCutoff = (2450 + 1750 * frac).rounded()
+                }
+            case .keys:
+                if has(p, ["lo-fi", "lofi", "warm", "mellow", "velvet"]) {
+                    if p.filterCutoff < 2100 { p.filterCutoff = (2100 + 480 * frac).rounded() }
+                } else if has(p, brightWords + ["bell", "harpsi", "toy", "music box"]) && p.filterCutoff < 3800 {
+                    p.filterCutoff = (3800 + 950 * frac).rounded()
+                } else if p.filterCutoff < 2750 {
+                    p.filterCutoff = (2750 + 1150 * frac).rounded()
+                }
+            case .pluck:
+                if has(p, brightWords) && p.filterCutoff < 3600 {
+                    p.filterCutoff = (3600 + 850 * frac).rounded()
+                } else if p.filterCutoff < 2550 {
+                    p.filterCutoff = (2550 + 900 * frac).rounded()
+                }
+            case .brass:
+                if has(p, ["soft", "warm"]) {
+                    if p.filterCutoff < 1650 { p.filterCutoff = (1650 + 380 * frac).rounded() }
+                } else if p.filterCutoff < 2150 {
+                    p.filterCutoff = (2150 + 850 * frac).rounded()
+                }
+            case .arp:
+                if has(p, ["bass"]) {
+                    if p.filterCutoff < 1200 { p.filterCutoff = (1200 + 350 * frac).rounded() }
+                } else if p.filterCutoff < 2750 {
+                    p.filterCutoff = (2750 + 1150 * frac).rounded()
+                }
+            case .bass:
+                if !has(p, ["acid", "303"]) && p.filterCutoff < 820 {
+                    p.filterCutoff = (820 + 500 * frac).rounded()
+                }
+            case .fx:
+                if p.filterCutoff < 2400 {
+                    p.filterCutoff = (2400 + 1400 * frac).rounded()
+                }
+            }
+        }
+
         if !exempt, let b = cutoffBand(p.category), !b.contains(p.filterCutoff) {
             let span = b.upperBound - b.lowerBound
-            let frac = Float((Double(i + salt + 1) * 0.618_033_988_75).truncatingRemainder(dividingBy: 1))
             let off = (span * 0.04 + span * 0.08 * frac).rounded()
             p.filterCutoff = p.filterCutoff < b.lowerBound ? b.lowerBound + off : b.upperBound - off
         }
@@ -1337,6 +1426,20 @@ extension FactoryAuthoring {
             }
             if max(p.velocityToCutoff, rowAmount(.velocity, .cutoff)) < lo {
                 p.velocityToCutoff = spread(lo, hi, k)
+            } else if p.velocityToCutoff > hi && !has(p, ["acid", "303"]) {
+                p.velocityToCutoff = spread(lo, hi, k)
+            }
+            if p.filterEnvelopeAmount >= 0.25 && p.velocityToEnvAmount < 0.32 {
+                p.velocityToEnvAmount = spread(0.32, 0.52, k + 0.13)
+            }
+            if p.filterKeyTracking == 0 && p.filterType != .comb && p.filter2Type != .comb && !p.osc2FixedFrequency {
+                switch p.category {
+                case .lead, .keys, .pluck, .arp: p.filterKeyTracking = spread(0.45, 0.65, 0.381_966_011)
+                case .strings, .brass: p.filterKeyTracking = spread(0.38, 0.55, 0.381_966_011)
+                case .pad: p.filterKeyTracking = spread(0.28, 0.45, 0.381_966_011)
+                case .bass: p.filterKeyTracking = spread(0.18, 0.32, 0.381_966_011)
+                case .fx: break
+                }
             }
             let thin: Bool
             switch p.osc1Waveform {
@@ -1358,7 +1461,7 @@ extension FactoryAuthoring {
             p.filterDecayCurve = -0.35
             p.filterReleaseCurve = -0.25
             ensureRow(.velocity, .drive, 0.15, 0.35, 0.236_067_977)
-            ensureBright(lo: 0.50, hi: 0.68, k: 0.381_966_011)
+            ensureBright(lo: 0.32, hi: 0.44, k: 0.381_966_011)
             switch p.category {
             case .pluck:
                 p.envelopeModel = .digital
@@ -1406,7 +1509,7 @@ extension FactoryAuthoring {
             if p.attack >= 0.15 && p.filterEnvDelay < 0.012 && p.filterEnvelopeAmount > 0.15 {
                 p.filterEnvDelay = r3(0.012 + 0.018 * stagger(i, salt, 0.414_213_562))
             }
-            ensureBright(lo: 0.48, hi: 0.64, k: 0.302_775_638)
+            ensureBright(lo: 0.30, hi: 0.40, k: 0.302_775_638)
         case .brass:
             decibel(24, 36, 0.618_033_989)
             p.velToAttack = spread(0.24, 0.34, 0.381_966_011)
@@ -1421,7 +1524,7 @@ extension FactoryAuthoring {
             if p.ampHold < 0.020 { p.ampHold = hold }
             if p.filterEnvHold < 0.020 { p.filterEnvHold = hold }
             if p.velocityToEnvAmount < 0.55 { p.velocityToEnvAmount = spread(0.55, 0.85, 0.236_067_977) }
-            ensureBright(lo: 0.50, hi: 0.68, k: 0.414_213_562)
+            ensureBright(lo: 0.32, hi: 0.44, k: 0.414_213_562)
         case .arp:
             decibel(20, 32, 0.236_067_977)
             p.envelopeModel = .digital
@@ -1436,7 +1539,7 @@ extension FactoryAuthoring {
             if p.filterType != .formant {
                 ensureRow(.velocity, .cutoff, 0.20, 0.35, 0.302_775_638)
             }
-            ensureBright(lo: 0.45, hi: 0.62, k: 0.414_213_562)
+            ensureBright(lo: 0.32, hi: 0.42, k: 0.414_213_562)
         default:
             break
         }
@@ -1612,50 +1715,99 @@ extension FactoryAuthoring {
     ]
 
     /// Upgrades factory presets to leverage ladder bass compensation, studio reverb pre-delay/modulation,
-    /// tape delay modulation, and silky `.air` character (strictly preserving `.warm` floors & `.fx` dynamics invariants).
+    /// tape delay modulation, stereo LFO spread, harmonic osc2 presence, pre-CleanBus clarity EQ,
+    /// and silky `.air` contours while respecting soft caps & chord ceilings.
     static func studioQualityUpgrade(_ p: inout SynthPreset, index i: Int, salt: Int) {
         guard !["Init", "Default", "Template"].contains(p.name) else { return }
+        func r2(_ x: Float) -> Float { (x * 100).rounded() / 100 }
+        let s1 = stagger(i, salt, 0.414_213_562)
 
-        let usesLadder = p.filterType == .ladder || (p.filter2Routing != .off && p.filter2Type == .ladder)
-        if usesLadder && p.filterResonance >= 0.15 && p.filterResonanceComp == 0 {
-            switch p.category {
-            case .bass: p.filterResonanceComp = 0.40
-            case .lead, .brass: p.filterResonanceComp = 0.30
-            case .pad, .strings, .keys, .pluck, .arp: p.filterResonanceComp = 0.24
-            case .fx: p.filterResonanceComp = 0.20
+        // 1. Ensure oscillator 2 contributes real harmonic weight rather than vanishing.
+        if p.osc2Enabled && !p.osc2FixedFrequency && p.osc2Waveform != .noise && p.osc2Volume < 0.24 {
+            p.osc2Volume = (p.category == .pad || p.category == .strings || p.category == .lead) ? 0.28 : 0.24
+        }
+
+        // 2. Stereo LFO animation on non-bass patches so modulation opens wide across L/R.
+        if p.category != .bass {
+            let phaseLadder: [Float] = [95, 110, 125, 140, 155, 170]
+            if p.lfoEnabled && p.lfoStereoPhase == 0 {
+                p.lfoStereoPhase = phaseLadder[(i + salt) % phaseLadder.count]
+            }
+            if p.lfo2Enabled && p.lfo2StereoPhase == 0 {
+                p.lfo2StereoPhase = phaseLadder[(i + salt + 3) % phaseLadder.count]
             }
         }
 
+        // 3. Ladder bass weight compensation at higher resonance.
+        let usesLadder = p.filterType == .ladder || (p.filter2Routing != .off && p.filter2Type == .ladder)
+        if usesLadder && p.filterResonance >= 0.15 && p.filterResonanceComp < 0.36 {
+            switch p.category {
+            case .bass: p.filterResonanceComp = r2(0.46 + 0.12 * s1)
+            case .lead, .brass: p.filterResonanceComp = r2(0.38 + 0.12 * s1)
+            case .pad, .strings, .keys, .pluck, .arp: p.filterResonanceComp = r2(0.34 + 0.10 * s1)
+            case .fx: p.filterResonanceComp = 0.28
+            }
+        }
+
+        // 4. Studio DSP Reverb pre-delay, tail modulation & subtle shimmer halo.
         if p.dspReverbEnabled && p.reverbMix > 0.02 {
-            if p.reverbModulation == 0 {
+            if p.reverbModulation < 0.30 {
                 switch p.category {
-                case .pad, .strings: p.reverbModulation = 0.48
-                case .keys, .pluck: p.reverbModulation = 0.34
-                case .lead, .brass: p.reverbModulation = 0.28
-                case .arp: p.reverbModulation = 0.22
-                case .fx: p.reverbModulation = 0.55
-                case .bass: p.reverbModulation = 0.15
+                case .pad, .strings: p.reverbModulation = r2(0.52 + 0.16 * s1)
+                case .keys, .pluck: p.reverbModulation = r2(0.38 + 0.14 * s1)
+                case .lead, .brass: p.reverbModulation = r2(0.32 + 0.12 * s1)
+                case .arp: p.reverbModulation = 0.28
+                case .fx: p.reverbModulation = 0.62
+                case .bass: p.reverbModulation = 0.18
                 }
             }
             if p.reverbPreDelayMs == 0 {
                 switch p.category {
-                case .pluck, .keys: p.reverbPreDelayMs = 18
-                case .lead, .brass: p.reverbPreDelayMs = 22
-                case .arp: p.reverbPreDelayMs = 14
-                case .pad, .strings: p.reverbPreDelayMs = 26
-                case .fx: p.reverbPreDelayMs = 32
+                case .pluck, .keys: p.reverbPreDelayMs = (18 + 10 * s1).rounded()
+                case .lead, .brass: p.reverbPreDelayMs = (22 + 10 * s1).rounded()
+                case .arp: p.reverbPreDelayMs = 16
+                case .pad, .strings: p.reverbPreDelayMs = (26 + 12 * s1).rounded()
+                case .fx: p.reverbPreDelayMs = 34
                 case .bass: break
                 }
             }
+            // Subtle warm octave shimmer on atmospheric pads/strings (conservative for chord headroom).
+            if (p.category == .pad || p.category == .strings) && p.reverbShimmer == 0 && !has(p, darkWords) {
+                p.reverbShimmer = p.sendA > 0 ? 0.05 : 0.08
+            }
         }
 
+        // 5. Analog tape modulation on ping-pong delays.
         if p.delayMix >= 0.05 && p.delayModulation == 0 {
             switch p.category {
-            case .pad, .strings: p.delayModulation = 0.38
-            case .keys, .pluck, .lead, .brass: p.delayModulation = 0.26
-            case .arp: p.delayModulation = 0.18
-            case .fx: p.delayModulation = 0.45
+            case .pad, .strings: p.delayModulation = 0.42
+            case .keys, .pluck, .lead, .brass: p.delayModulation = r2(0.28 + 0.12 * s1)
+            case .arp: p.delayModulation = 0.24
+            case .fx: p.delayModulation = 0.48
             case .bass: break
+            }
+        }
+
+        // 6. Pre-CleanBus studio clarity & air EQ (EQ runs before CleanBus when fxOrder.first == .eq).
+        if !p.eqEnabled && !has(p, darkWords) && p.filterType != .comb && p.fxOrder.first == .eq {
+            p.eqEnabled = true
+            switch p.category {
+            case .bass:
+                p.eqLowFreq = 88; p.eqLowGain = 1.6
+                p.eqMidFreq = 350; p.eqMidGain = -1.8; p.eqMidQ = 1.2
+                p.eqHighFreq = 3800; p.eqHighGain = 2.4
+            case .lead, .brass, .arp:
+                p.eqLowFreq = 110; p.eqLowGain = 0.5
+                p.eqMidFreq = 380; p.eqMidGain = -1.8; p.eqMidQ = 1.15
+                p.eqHighFreq = 5600; p.eqHighGain = 3.0
+            case .keys, .pluck:
+                p.eqLowFreq = 105; p.eqLowGain = 0.5
+                p.eqMidFreq = 390; p.eqMidGain = -1.6; p.eqMidQ = 1.1
+                p.eqHighFreq = 6400; p.eqHighGain = 3.2
+            case .pad, .strings, .fx:
+                p.eqLowFreq = 120; p.eqLowGain = 0.0
+                p.eqMidFreq = 350; p.eqMidGain = -2.0; p.eqMidQ = 1.1
+                p.eqHighFreq = 6800; p.eqHighGain = 3.0
             }
         }
 
