@@ -134,10 +134,12 @@ struct FXSlotCard<Menu: View, Content: View>: View {
                     ))
                 }
             }
-            .overlay(alignment: .trailing) {
-                // Sits on the header rule, so the column stays as wide as the knobs.
-                menu()
-                    .padding(.trailing, enabled == nil ? 0 : 36)
+
+            if showsBody, Menu.self != EmptyView.self {
+                HStack(spacing: 4) {
+                    Spacer(minLength: 0)
+                    menu()
+                }
             }
 
             if !showsBody, let statusBadge, !statusBadge.isEmpty {

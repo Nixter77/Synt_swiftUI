@@ -22,6 +22,7 @@ public final class OutputSpectrumCalculator: @unchecked Sendable {
     private var windowed: [Float]
     private var real: [Float]
     private var imag: [Float]
+    private var magsSq: [Float]
     private var result: [Float]
 
     public init() {
@@ -34,6 +35,7 @@ public final class OutputSpectrumCalculator: @unchecked Sendable {
         windowed = [Float](repeating: 0, count: size)
         real = [Float](repeating: 0, count: size)
         imag = [Float](repeating: 0, count: size)
+        magsSq = [Float](repeating: 0, count: size / 2)
         result = [Float](repeating: 0, count: size / 2)
     }
 
@@ -49,6 +51,8 @@ public final class OutputSpectrumCalculator: @unchecked Sendable {
         defer { lock.unlock() }
 
         let count = vDSP_Length(n)
+        let halfN = n / 2
+        let halfLen = vDSP_Length(halfN)
         buffer.withUnsafeBufferPointer { bBuf in
             window.withUnsafeBufferPointer { wBuf in
                 windowed.withUnsafeMutableBufferPointer { winBuf in
@@ -69,27 +73,105 @@ public final class OutputSpectrumCalculator: @unchecked Sendable {
 
         real.withUnsafeMutableBufferPointer { rBuf in
             imag.withUnsafeMutableBufferPointer { iBuf in
-                result.withUnsafeMutableBufferPointer { resBuf in
-                    guard let rPtr = rBuf.baseAddress,
-                          let iPtr = iBuf.baseAddress,
-                          let resPtr = resBuf.baseAddress else { return }
-                    vDSP_vclr(iPtr, 1, count)
-                    var split = DSPSplitComplex(realp: rPtr, imagp: iPtr)
-                    vDSP_fft_zip(fftSetup, &split, 1, log2n, FFTDirection(kFFTDirection_Forward))
+                magsSq.withUnsafeMutableBufferPointer { sqBuf in
+                    result.withUnsafeMutableBufferPointer { resBuf in
+                        guard let rPtr = rBuf.baseAddress,
+                              let iPtr = iBuf.baseAddress,
+                              let sqPtr = sqBuf.baseAddress,
+                              let resPtr = resBuf.baseAddress else { return }
+                        vDSP_vclr(iPtr, 1, count)
+                        var split = DSPSplitComplex(realp: rPtr, imagp: iPtr)
+                        vDSP_fft_zip(fftSetup, &split, 1, log2n, FFTDirection(kFFTDirection_Forward))
 
-                    let halfN = n / 2
-                    for k in 0..<halfN {
-                        let re = rPtr[k]
-                        let im = iPtr[k]
-                        let mag = sqrt(re * re + im * im) / Float(halfN)
-                        let safeMag = mag.isFinite ? max(mag, 1.0e-3) : 1.0e-3
-                        let db = 20.0 * log10(safeMag)
-                        resPtr[k] = max(0.0, min(1.0, (db + 60.0) / 60.0))
+                        // Vectorized magnitude^2 -> dB (0...1 over -60...0 dBFS).
+                        vDSP_zvmags(&split, 1, sqPtr, 1, halfLen)
+                        var normDiv = Float(halfN * halfN)
+                        vDSP_vsdiv(sqPtr, 1, &normDiv, sqPtr, 1, halfLen)
+                        var floorVal: Float = 1.0e-6
+                        vDSP_vthr(sqPtr, 1, &floorVal, sqPtr, 1, halfLen)
+                        var ref: Float = 1.0
+                        // flag 0 = power (10 * log10(mag^2) == 20 * log10(mag))
+                        vDSP_vdbcon(sqPtr, 1, &ref, resPtr, 1, halfLen, 0)
+                        var add60: Float = 60.0
+                        vDSP_vsadd(resPtr, 1, &add60, resPtr, 1, halfLen)
+                        var inv60: Float = 1.0 / 60.0
+                        vDSP_vsmul(resPtr, 1, &inv60, resPtr, 1, halfLen)
+                        var lo: Float = 0.0
+                        var hi: Float = 1.0
+                        vDSP_vclip(resPtr, 1, &lo, &hi, resPtr, 1, halfLen)
+                        for k in 0..<halfN where !resPtr[k].isFinite {
+                            resPtr[k] = 0
+                        }
                     }
                 }
             }
         }
         return result
+    }
+}
+
+private final class ScopeScratchBuffers: ObservableObject {
+    var mono = [Float](repeating: 0, count: 512)
+    var left = [Float](repeating: 0, count: 512)
+    var right = [Float](repeating: 0, count: 512)
+}
+
+private struct BandMappingCacheKey: Hashable {
+    let fftSize: Int
+    let bandCount: Int
+    let sampleRateInt: Int
+}
+
+private struct BandMappingEntry {
+    let isRange: Bool
+    let lo: Int
+    let hi: Int
+    let frac: Float
+}
+
+private final class SpectrumBandCache: @unchecked Sendable {
+    static let shared = SpectrumBandCache()
+    private let lock = NSLock()
+    private var entries: [BandMappingCacheKey: [BandMappingEntry]] = [:]
+
+    func mapping(fftSize: Int, maxBin: Int, bandCount: Int, sampleRate: Float) -> [BandMappingEntry] {
+        let sr = max(8_000, min(192_000, sampleRate.isFinite ? sampleRate : 44_100))
+        let key = BandMappingCacheKey(fftSize: fftSize, bandCount: bandCount, sampleRateInt: Int(sr.rounded()))
+        lock.lock()
+        if let cached = entries[key] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let binHz = sr / Float(fftSize)
+        let denom = Float(bandCount - 1)
+        let built: [BandMappingEntry] = (0..<bandCount).map { b in
+            let frac = Float(b) / denom
+            let freq = 40.0 * powf(400.0, frac)
+            let halfStep = 0.5 / denom
+            let fLow = 40.0 * powf(400.0, frac - halfStep)
+            let fHigh = 40.0 * powf(400.0, frac + halfStep)
+
+            let binLow = Int(ceil(fLow / binHz))
+            let binHigh = Int(floor(fHigh / binHz))
+            if binHigh >= binLow {
+                let lo = max(1, min(maxBin, binLow))
+                let hi = max(lo, min(maxBin, binHigh))
+                return BandMappingEntry(isRange: true, lo: lo, hi: hi, frac: 0)
+            } else {
+                let centerBin = freq / binHz
+                let lo = max(1, min(maxBin, Int(floor(centerBin))))
+                let hi = max(1, min(maxBin, Int(ceil(centerBin))))
+                let t = max(0, min(1, centerBin - Float(Int(floor(centerBin)))))
+                return BandMappingEntry(isRange: false, lo: lo, hi: hi, frac: t)
+            }
+        }
+        lock.lock()
+        if entries.count > 16 { entries.removeAll(keepingCapacity: true) }
+        entries[key] = built
+        lock.unlock()
+        return built
     }
 }
 
@@ -115,10 +197,7 @@ struct OscilloscopeView: View {
     /// Engine stopped: freeze the last frame instead of redrawing at 30 Hz.
     var isRunning: Bool = true
     @State private var displayMode: ScopeDisplayMode = .wave
-
-    private static let hannWindow512: [Float] = (0..<512).map { i in
-        Float(0.5 * (1.0 - cos(2.0 * Double.pi * Double(i) / 511.0)))
-    }
+    @StateObject private var scratch = ScopeScratchBuffers()
 
     static func risingZeroCrossingIndex(in data: [Float], maxSearch: Int) -> Int {
         let limit = min(maxSearch, data.count - 1)
@@ -131,6 +210,90 @@ struct OscilloscopeView: View {
         return 0
     }
 
+    /// Maps FFT magnitudes (0...1 per bin from `OutputSpectrumCalculator`) onto `bandCount` logarithmic bands (40 Hz..16 kHz).
+    static func spectrumBands(from magnitudes: [Float], bandCount: Int = 32, sampleRate: Float = 44_100.0) -> [Float] {
+        guard !magnitudes.isEmpty, bandCount > 1 else { return [] }
+        let fftSize = magnitudes.count * 2
+        let maxBin = magnitudes.count - 1
+        let mapping = SpectrumBandCache.shared.mapping(
+            fftSize: fftSize,
+            maxBin: maxBin,
+            bandCount: bandCount,
+            sampleRate: sampleRate
+        )
+
+        return mapping.map { entry in
+            if entry.isRange {
+                var peak: Float = 0
+                for k in entry.lo...entry.hi {
+                    let v = magnitudes[k]
+                    if v.isFinite && v > peak { peak = v }
+                }
+                return max(0, min(1, peak))
+            } else {
+                let vLo = magnitudes[entry.lo].isFinite ? magnitudes[entry.lo] : 0
+                let vHi = magnitudes[entry.hi].isFinite ? magnitudes[entry.hi] : 0
+                let interp = entry.lo == entry.hi ? vLo : vLo + (vHi - vLo) * entry.frac
+                return max(0, min(1, interp))
+            }
+        }
+    }
+
+    /// Normalized 45°-rotated Mid/Side goniometer coordinate in `[-1, 1]`:
+    /// `L == R` maps vertically along the Mid axis (`x = 0, y = L`);
+    /// `L == -R` maps horizontally along the Side axis (`y = 0, x = -L`);
+    /// pure Left maps toward top-left (`-x, +y`) and pure Right toward top-right (`+x, +y`).
+    static func phaseScopeNormalized(left: Float, right: Float) -> CGPoint {
+        let l = left.isFinite ? min(1.0, max(-1.0, Double(left))) : 0.0
+        let r = right.isFinite ? min(1.0, max(-1.0, Double(right))) : 0.0
+        return CGPoint(x: (r - l) * 0.5, y: (l + r) * 0.5)
+    }
+
+    /// Converts a stereo sample pair `(left, right)` into view-space coordinates for the rotated Mid/Side goniometer.
+    static func phaseScopePoint(left: Float, right: Float, size: CGSize) -> CGPoint {
+        let norm = phaseScopeNormalized(left: left, right: right)
+        let midX = size.width * 0.5
+        let midY = size.height * 0.5
+        let scaleX = size.width * 0.44
+        let scaleY = size.height * 0.44
+        return CGPoint(x: midX + norm.x * scaleX, y: midY - norm.y * scaleY)
+    }
+
+    /// Computes Pearson phase correlation in `[-1, 1]` between `left` and `right` (`+1` mono/in-phase, `-1` out-of-phase).
+    static func phaseCorrelation(left: [Float], right: [Float]) -> Float {
+        let n = min(left.count, right.count)
+        guard n > 0 else { return 0 }
+        var sumLR: Double = 0
+        var sumLL: Double = 0
+        var sumRR: Double = 0
+        for i in 0..<n {
+            let l = left[i].isFinite ? Double(left[i]) : 0
+            let r = right[i].isFinite ? Double(right[i]) : 0
+            sumLR += l * r
+            sumLL += l * l
+            sumRR += r * r
+        }
+        let denom = sqrt(sumLL * sumRR)
+        guard denom > 1.0e-12 else { return 0 }
+        return Float(min(1.0, max(-1.0, sumLR / denom)))
+    }
+
+    /// Resolves stereo sample buffers and correlation for the phase scope, preferring live stereo data when available
+    /// and falling back to the delayed mono scope buffer when no stereo scope frame has been published yet.
+    static func resolvePhaseScopeInput(metering: AtomicMeteringState) -> (left: [Float], right: [Float], correlation: Float) {
+        if metering.hasStereoScopeData {
+            let stereo = metering.readStereoScopeBuffer()
+            return (left: stereo.left, right: stereo.right, correlation: metering.getPhaseCorrelation())
+        }
+        let mono = metering.readScopeBuffer()
+        let count = mono.count
+        var rightFallback = [Float](repeating: 0, count: count)
+        for i in 0..<count {
+            rightFallback[i] = mono[(i + 64) % count]
+        }
+        return (left: mono, right: rightFallback, correlation: phaseCorrelation(left: mono, right: rightFallback))
+    }
+
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: theme.rSmall)
@@ -138,19 +301,40 @@ struct OscilloscopeView: View {
 
             TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isRunning)) { _ in
                 Canvas { context, size in
-                    let data = metering.readScopeBuffer()
-                    let count = data.count
                     let strokeColor = lineColor ?? theme.scopeLine
 
                     drawGraticule(context: &context, size: size)
 
                     switch displayMode {
                     case .wave:
-                        drawWaveform(data: data, count: count, strokeColor: strokeColor, context: &context, size: size)
+                        metering.readScopeBuffer(into: &scratch.mono)
+                        drawWaveform(data: scratch.mono, count: scratch.mono.count, strokeColor: strokeColor, context: &context, size: size)
                     case .fft:
-                        drawSpectrum(data: data, count: count, strokeColor: strokeColor, context: &context, size: size)
+                        metering.readScopeBuffer(into: &scratch.mono)
+                        let sr = Float(metering.getSampleRate())
+                        drawSpectrum(data: scratch.mono, count: scratch.mono.count, sampleRate: sr, strokeColor: strokeColor, context: &context, size: size)
                     case .phase:
-                        drawPhaseScope(data: data, count: count, strokeColor: strokeColor, context: &context, size: size)
+                        if metering.hasStereoScopeData {
+                            metering.readStereoScopeBuffer(left: &scratch.left, right: &scratch.right)
+                            drawPhaseScope(
+                                leftSamples: scratch.left,
+                                rightSamples: scratch.right,
+                                correlation: metering.getPhaseCorrelation(),
+                                strokeColor: strokeColor,
+                                context: &context,
+                                size: size
+                            )
+                        } else {
+                            let input = Self.resolvePhaseScopeInput(metering: metering)
+                            drawPhaseScope(
+                                leftSamples: input.left,
+                                rightSamples: input.right,
+                                correlation: input.correlation,
+                                strokeColor: strokeColor,
+                                context: &context,
+                                size: size
+                            )
+                        }
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: theme.rSmall))
@@ -222,6 +406,12 @@ struct OscilloscopeView: View {
                 with: .color(gridColor.opacity(0.32)),
                 style: StrokeStyle(lineWidth: 0.6, dash: [3, 3])
             )
+
+            let labelColor = theme.textFaint.opacity(0.65)
+            let labelFont = Font.system(size: 8, weight: .semibold, design: .monospaced)
+            context.draw(Text("M").font(labelFont).foregroundColor(labelColor), at: CGPoint(x: midX + 6, y: 8))
+            context.draw(Text("L").font(labelFont).foregroundColor(labelColor), at: CGPoint(x: 8, y: 9))
+            context.draw(Text("R").font(labelFont).foregroundColor(labelColor), at: CGPoint(x: size.width - 8, y: 24))
         }
     }
 
@@ -284,70 +474,46 @@ struct OscilloscopeView: View {
     private func drawSpectrum(
         data: [Float],
         count: Int,
+        sampleRate: Float,
         strokeColor: Color,
         context: inout GraphicsContext,
         size: CGSize
     ) {
         guard count > 1 else { return }
-        let n = min(count, 512)
         let bandCount = 32
-        let sampleRate: Float = 44100.0
-        let invNMinus1 = 1.0 / Float(max(1, n - 1))
-        let normScale = 4.0 / Float(n)
+        let fftInput: [Float]
+        if count >= 512 && !data.prefix(512).contains(where: { !$0.isFinite }) {
+            fftInput = data
+        } else {
+            var buf = [Float](repeating: 0, count: 512)
+            let copyCount = min(count, 512)
+            for i in 0..<copyCount {
+                let s = data[i]
+                buf[i] = s.isFinite ? s : 0
+            }
+            fftInput = buf
+        }
+
+        let mags = OutputSpectrumCalculator.shared.computeMagnitudes(from: fftInput)
+        let bands = Self.spectrumBands(from: mags, bandCount: bandCount, sampleRate: sampleRate)
+        guard bands.count == bandCount else { return }
+
         let slotW = size.width / CGFloat(bandCount)
         let barW = max(1.5, slotW * 0.72)
 
+        var barsPath = Path()
         var contourPath = Path()
         var fillPath = Path()
         fillPath.move(to: CGPoint(x: 0, y: size.height))
 
         for b in 0..<bandCount {
-            let frac = Float(b) / Float(bandCount - 1)
-            let freq = 40.0 * powf(400.0, frac)
-            let omega = 2.0 * Float.pi * freq / sampleRate
-            let cosW = cosf(omega)
-            let sinW = sinf(omega)
-            let coeff = 2.0 * cosW
-
-            var s1: Float = 0
-            var s2: Float = 0
-            if n == 512 {
-                for i in 0..<512 {
-                    let raw = data[i]
-                    let sample = raw.isFinite ? raw : 0
-                    let s0 = sample * Self.hannWindow512[i] + coeff * s1 - s2
-                    s2 = s1
-                    s1 = s0
-                }
-            } else {
-                for i in 0..<n {
-                    let raw = data[i]
-                    let sample = raw.isFinite ? raw : 0
-                    let win = 0.5 * (1.0 - cosf(2.0 * Float.pi * Float(i) * invNMinus1))
-                    let s0 = sample * win + coeff * s1 - s2
-                    s2 = s1
-                    s1 = s0
-                }
-            }
-            let re = s1 - s2 * cosW
-            let im = s2 * sinW
-            let mag = sqrtf(re * re + im * im) * normScale
-            let db = 20.0 * log10f(max(mag, 1.0e-4))
-            let level = CGFloat(max(0.0, min(1.0, (db + 60.0) / 60.0)))
-
+            let level = CGFloat(bands[b])
             let barH = max(1.0, level * (size.height - 4.0))
             let cx = (CGFloat(b) + 0.5) * slotW
             let topY = size.height - barH
 
             let barRect = CGRect(x: cx - barW * 0.5, y: topY, width: barW, height: barH)
-            context.fill(
-                Path(roundedRect: barRect, cornerRadius: 1),
-                with: .linearGradient(
-                    Gradient(colors: [strokeColor.opacity(0.6), strokeColor.opacity(0.14)]),
-                    startPoint: CGPoint(x: cx, y: topY),
-                    endPoint: CGPoint(x: cx, y: size.height)
-                )
-            )
+            barsPath.addRoundedRect(in: barRect, cornerSize: CGSize(width: 1, height: 1))
 
             let pt = CGPoint(x: cx, y: topY)
             if b == 0 {
@@ -359,6 +525,15 @@ struct OscilloscopeView: View {
         }
         fillPath.addLine(to: CGPoint(x: size.width, y: size.height))
         fillPath.closeSubpath()
+
+        context.fill(
+            barsPath,
+            with: .linearGradient(
+                Gradient(colors: [strokeColor.opacity(0.6), strokeColor.opacity(0.14)]),
+                startPoint: CGPoint(x: 0, y: 0),
+                endPoint: CGPoint(x: 0, y: size.height)
+            )
+        )
 
         context.fill(
             fillPath,
@@ -376,17 +551,17 @@ struct OscilloscopeView: View {
     }
 
     private func drawPhaseScope(
-        data: [Float],
-        count: Int,
+        leftSamples: [Float],
+        rightSamples: [Float],
+        correlation: Float,
         strokeColor: Color,
         context: inout GraphicsContext,
         size: CGSize
     ) {
+        let count = min(leftSamples.count, rightSamples.count)
         guard count > 1 else { return }
         let midX = size.width * 0.5
         let midY = size.height * 0.5
-        let scaleX = size.width * 0.44
-        let scaleY = size.height * 0.44
         let split = count / 2
 
         var trailPath = Path()
@@ -394,11 +569,7 @@ struct OscilloscopeView: View {
         var lastPt = CGPoint(x: midX, y: midY)
 
         for i in 0..<count {
-            let rx = data[i]
-            let ry = data[(i + 64) % count]
-            let sx = rx.isFinite ? min(1.0, max(-1.0, CGFloat(rx))) : 0
-            let sy = ry.isFinite ? min(1.0, max(-1.0, CGFloat(ry))) : 0
-            let pt = CGPoint(x: midX + sx * scaleX, y: midY - sy * scaleY)
+            let pt = Self.phaseScopePoint(left: leftSamples[i], right: rightSamples[i], size: size)
 
             if i < split {
                 if i == 0 { trailPath.move(to: pt) } else { trailPath.addLine(to: pt) }
@@ -419,6 +590,41 @@ struct OscilloscopeView: View {
             with: .color(strokeColor.opacity(0.95)),
             style: StrokeStyle(lineWidth: min(lineWidth, 1.6), lineCap: .round, lineJoin: .round)
         )
+
+        drawCorrelationBar(
+            correlation: correlation,
+            strokeColor: strokeColor,
+            context: &context,
+            size: size
+        )
+    }
+
+    private func drawCorrelationBar(
+        correlation: Float,
+        strokeColor: Color,
+        context: inout GraphicsContext,
+        size: CGSize
+    ) {
+        let barW = min(64.0, max(24.0, size.width * 0.42))
+        let barH: CGFloat = 3.0
+        let barX = (size.width - barW) * 0.5
+        let barY = size.height - 6.0
+        let trackRect = CGRect(x: barX, y: barY, width: barW, height: barH)
+        context.fill(Path(roundedRect: trackRect, cornerRadius: 1.5), with: .color(theme.border.opacity(0.45)))
+
+        let centerX = barX + barW * 0.5
+        let clamped = CGFloat(min(1.0, max(-1.0, correlation)))
+        let fillW = abs(clamped) * (barW * 0.5)
+        if fillW > 0.25 {
+            let fillX = clamped >= 0 ? centerX : centerX - fillW
+            let fillColor = clamped >= 0 ? strokeColor.opacity(0.85) : theme.destructive.opacity(0.9)
+            context.fill(
+                Path(roundedRect: CGRect(x: fillX, y: barY, width: fillW, height: barH), cornerRadius: 1.5),
+                with: .color(fillColor)
+            )
+        }
+        let tickRect = CGRect(x: centerX - 0.5, y: barY - 1, width: 1, height: barH + 2)
+        context.fill(Path(tickRect), with: .color(theme.textFaint.opacity(0.6)))
     }
 }
 

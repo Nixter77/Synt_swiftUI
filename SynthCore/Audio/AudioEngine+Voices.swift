@@ -151,6 +151,8 @@ public extension AudioEngine {
             resetVoiceToneBanks(at: i)
         }
         activeVoiceCountRT = 0
+        stealDeclickL = 0
+        stealDeclickR = 0
         lastPlayedFrequency = nil
         releaseSerialRT = 1
         sustainedLo = 0
@@ -257,6 +259,8 @@ public extension AudioEngine {
             voices[slot].targetFrequency = targetFreq
             voices[slot].currentFrequency = curFreq
             voices[slot].glideIntervalSemitones = semitoneInterval
+            voiceTriggerSerialRT &+= 1
+            voices[slot].triggerSerial = voiceTriggerSerialRT
             if cachedMpeEnabled && channel >= 1 {
                 let ch = Int(channel & 15)
                 voices[slot].midiChannel = channel
@@ -321,6 +325,7 @@ public extension AudioEngine {
             guard voices[i].isActive && voices[i].midiNote == midiNote && channelMatch && !voices[i].isReleasing else { continue }
             found = true
             if cachedAmpRetriggerMode == .fromZero {
+                absorbStolenVoiceOutput(at: i)
                 voices[i].envelopePhase = cachedAmpDelay > 0 ? .delay : .attack
                 voices[i].envelopeValue = 0
                 voices[i].envelopeTime = 0
@@ -414,19 +419,31 @@ public extension AudioEngine {
         }
     }
 
-    /// Fade extra unison partials so each MIDI note keeps one sounding voice.
+    /// Fade extra unison partials so each MIDI note keeps one sounding voice (center partial preferred,
+    /// smoothly ramping `unisonScale` toward 1 to avoid a +5 dB step click).
     func collapseExtraUnisonPartials() {
         for i in 0..<AudioEngine.maxVoices {
             guard voices[i].isActive, !voices[i].isReleasing else { continue }
+            let note = voices[i].midiNote
+            var bestIdx = i
+            var bestDist = abs(voices[i].partial - voices[i].partialCount / 2)
+            var foundDuplicate = false
             for j in (i + 1)..<AudioEngine.maxVoices {
-                guard voices[j].isActive, !voices[j].isReleasing else { continue }
-                guard voices[j].midiNote == voices[i].midiNote else { continue }
-                if voices[j].envelopeValue > voices[i].envelopeValue {
-                    voices[i].beginFastRelease()
-                    voices[j].unisonScale = 1
+                guard voices[j].isActive, !voices[j].isReleasing, voices[j].midiNote == note else { continue }
+                foundDuplicate = true
+                let dist = abs(voices[j].partial - voices[j].partialCount / 2)
+                if dist < bestDist || (dist == bestDist && voices[j].envelopeValue > voices[bestIdx].envelopeValue) {
+                    bestDist = dist
+                    bestIdx = j
+                }
+            }
+            guard foundDuplicate else { continue }
+            for j in i..<AudioEngine.maxVoices {
+                guard voices[j].isActive, !voices[j].isReleasing, voices[j].midiNote == note else { continue }
+                if j == bestIdx {
+                    voices[j].unisonScaleTarget = 1.0
                 } else {
                     voices[j].beginFastRelease()
-                    voices[i].unisonScale = 1
                 }
             }
         }
@@ -491,6 +508,18 @@ public extension AudioEngine {
         return count
     }
 
+    /// Audio thread. A voice is about to be hard-stolen: carry its last output into
+    /// the de-click residual so the mix decays instead of stepping (Logic click on
+    /// pedal-held keys once the pool is full).
+    @inline(__always)
+    func absorbStolenVoiceOutput(at index: Int) {
+        let l = voices[index].lastOutL
+        let r = voices[index].lastOutR
+        if l.isFinite { stealDeclickL += l }
+        if r.isFinite { stealDeclickR += r }
+        stealCountRT &+= 1
+    }
+
     func findFreeVoiceSlot() -> Int? {
         let upper: Int
         if cachedPolyphonyLimit >= AudioEngine.maxVoices || cachedPolyphonyLimit <= 0 {
@@ -501,43 +530,40 @@ public extension AudioEngine {
         for i in 0..<upper {
             if !voices[i].isActive { return i }
         }
-        // Prefer reclaiming almost-silent / fast-releasing voices
+        // Prefer reclaiming releasing voices (quietest first), then oldest held voice (by triggerSerial)
+        // so brand-new chord/unison voices triggered in the same block are never stolen immediately.
         var quietRelease: Int?
-        var quietEnv: Float = 0.05
-        var bestSteal: Int?
-        var bestStealEnv: Float = Float.greatestFiniteMagnitude
+        var quietReleaseEnv: Float = Float.greatestFiniteMagnitude
+        var oldestHeld: Int?
+        var oldestSerial: UInt64 = UInt64.max
+        var quietestMature: Int?
+        var quietestMatureEnv: Float = 0.08
         for i in 0..<upper {
             guard voices[i].isActive else { continue }
             let env = voices[i].envelopeValue
-            if voices[i].isReleasing && env < quietEnv {
-                quietEnv = env
-                quietRelease = i
+            if voices[i].isReleasing {
+                if env < quietReleaseEnv {
+                    quietReleaseEnv = env
+                    quietRelease = i
+                }
+            } else {
+                // Only consider voices that have actually rendered at least once as "quiet" steal candidates
+                if voices[i].envelopeTime > 0 && env < quietestMatureEnv {
+                    quietestMatureEnv = env
+                    quietestMature = i
+                }
+                if voices[i].triggerSerial < oldestSerial {
+                    oldestSerial = voices[i].triggerSerial
+                    oldestHeld = i
+                }
             }
-            if env < bestStealEnv {
-                bestStealEnv = env
-                bestSteal = i
-            }
         }
-        if let quietRelease {
-            voices[quietRelease].deactivate()
-            resetVoiceToneBanks(at: quietRelease)
+        if let victim = quietRelease ?? quietestMature ?? oldestHeld {
+            absorbStolenVoiceOutput(at: victim)
+            voices[victim].deactivate()
+            resetVoiceToneBanks(at: victim)
             activeVoiceCountRT = max(0, activeVoiceCountRT - 1)
-            return quietRelease
-        }
-        // Soft-steal: start 6 ms fade; try to find another free after... we need a slot now.
-        // Deactivate only if already very quiet; otherwise force-fade and take quietest.
-        if let bestSteal, bestStealEnv < 0.08 {
-            voices[bestSteal].deactivate()
-            resetVoiceToneBanks(at: bestSteal)
-            activeVoiceCountRT = max(0, activeVoiceCountRT - 1)
-            return bestSteal
-        }
-        if let bestSteal {
-            // Last resort hard take after starting fade was not enough — take quietest
-            voices[bestSteal].deactivate()
-            resetVoiceToneBanks(at: bestSteal)
-            activeVoiceCountRT = max(0, activeVoiceCountRT - 1)
-            return bestSteal
+            return victim
         }
         return nil
     }
@@ -609,13 +635,16 @@ public extension AudioEngine {
     }
 
     func handleNoteOn(midiNote: Int, velocity: Float, channel: UInt8 = 0) {
-        mseg.trigger()
-        mseg2.trigger()
-        if lfo.mode != .free {
-            lfo.trigger()
-        }
-        if lfo2.mode != .free {
-            lfo2.trigger()
+        let isLegatoRetune = cachedVoiceMode == .legato && !monoNoteStack.isEmpty
+        if !isLegatoRetune {
+            mseg.trigger()
+            mseg2.trigger()
+            if lfo.mode != .free {
+                lfo.trigger()
+            }
+            if lfo2.mode != .free {
+                lfo2.trigger()
+            }
         }
         switch cachedVoiceMode {
         case .poly:

@@ -85,14 +85,19 @@ public final class DSPDualFilter {
         set {
             filter2L.resonance = newValue
             filter2R.resonance = newValue
+            formant.resonance = newValue
+        }
+    }
+
+    public var resonanceCompensation2: Float {
+        get { filter2L.resonanceCompensation }
+        set {
+            filter2L.resonanceCompensation = newValue
+            filter2R.resonanceCompensation = newValue
         }
     }
 
     private var sampleRate: Float = 44100.0
-
-    // Preallocated buffers for block processing
-    private var scratchBufferL: [Float] = []
-    private var scratchBufferR: [Float] = []
 
     public init(sampleRate: Double = 44100.0, maxFrames: Int = 512) {
         self.filter1L = SynthFilter()
@@ -104,11 +109,21 @@ public final class DSPDualFilter {
 
     public func prepare(sampleRate: Double, maxFrames: Int = 512) {
         self.sampleRate = max(1.0, Float(sampleRate))
-        if scratchBufferL.count < maxFrames {
-            scratchBufferL = Array(repeating: 0.0, count: maxFrames)
-            scratchBufferR = Array(repeating: 0.0, count: maxFrames)
-        }
         formant.prepare(sampleRate: sampleRate, maxFrames: maxFrames)
+    }
+
+    /// Mono voice render fast path: updates only Filter 2's active mono channel (skipping unused `filter2R`).
+    @inline(__always)
+    public func setFilter2MonoParams(type: FilterType, cutoff: Float, resonance: Float, resonanceCompensation: Float) {
+        if filter2L.type != type { filter2L.type = type }
+        if filter2L.cutoff != cutoff { filter2L.cutoff = cutoff }
+        if filter2L.resonance != resonance { filter2L.resonance = resonance }
+        if filter2L.resonanceCompensation != resonanceCompensation {
+            filter2L.resonanceCompensation = resonanceCompensation
+        }
+        if type == .formant {
+            formant.resonance = resonance
+        }
     }
 
     public func reset() {
@@ -194,9 +209,12 @@ public final class DSPDualFilter {
     public func process(inputL: Float, inputR: Float) -> (Float, Float) {
         if routing == .off || mix <= 0.0001 { return (inputL, inputR) }
 
-        let inL = max(-6.0, min(6.0, inputL))
-        let inR = max(-6.0, min(6.0, inputR))
+        let inL = inputL.isFinite ? max(-6.0, min(6.0, inputL)) : 0
+        let inR = inputR.isFinite ? max(-6.0, min(6.0, inputR)) : 0
         let bal = max(0.0, min(1.0, balance))
+        let safeCut2 = cutoff2.isFinite ? max(20.0, min(sampleRate * 0.48, cutoff2)) : 1000.0
+        if filter2L.cutoff != safeCut2 { filter2L.cutoff = safeCut2 }
+        if filter2R.cutoff != safeCut2 { filter2R.cutoff = safeCut2 }
 
         let wetL: Float
         let wetR: Float
@@ -245,8 +263,8 @@ public final class DSPDualFilter {
             wetR = (1.0 - bal) * out1R + bal * out2.1
         }
 
-        let clampedWetL = max(-12.0, min(12.0, wetL))
-        let clampedWetR = max(-12.0, min(12.0, wetR))
+        let clampedWetL = wetL.isFinite ? max(-12.0, min(12.0, wetL)) : 0
+        let clampedWetR = wetR.isFinite ? max(-12.0, min(12.0, wetR)) : 0
 
         if mix >= 0.9999 { return (clampedWetL, clampedWetR) }
         return (inputL + mix * (clampedWetL - inputL), inputR + mix * (clampedWetR - inputR))

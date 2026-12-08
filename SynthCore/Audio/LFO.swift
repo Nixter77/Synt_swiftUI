@@ -182,13 +182,15 @@ public class LFO {
     }
 
     private func sampleDefaultWavetable(normalizedPhase: Double) -> Float {
+        guard normalizedPhase.isFinite else { return 0.0 }
         var norm = normalizedPhase
         norm -= floor(norm)
+        if !norm.isFinite || norm < 0 || norm >= 1.0 { norm = 0 }
         let table = tablePtr
         let count = tableCount
         guard count > 0 else { return 0.0 }
         let pos = norm * Double(count)
-        let idx0 = Int(pos) % count
+        let idx0 = min(count - 1, max(0, Int(pos)))
         let idx1 = (idx0 + 1) % count
         let frac = Float(pos - floor(pos))
         let v = table[idx0] * (1.0 - frac) + table[idx1] * frac
@@ -196,7 +198,7 @@ public class LFO {
         let pc = prevTableCount
         guard pc > 0 else { return v }
         let ppos = norm * Double(pc)
-        let p0 = Int(ppos) % pc
+        let p0 = min(pc - 1, max(0, Int(ppos)))
         let p1 = (p0 + 1) % pc
         let pf = Float(ppos - floor(ppos))
         let pv = prevTablePtr[p0] * (1.0 - pf) + prevTablePtr[p1] * pf
@@ -205,11 +207,12 @@ public class LFO {
 
     @inline(__always)
     private static func sampleTable(_ t: UnsafePointer<Float>, _ count: Int, _ normalized: Double) -> Float {
-        guard count > 0 else { return 0 }
+        guard count > 0, normalized.isFinite else { return 0 }
         var norm = normalized
         norm -= floor(norm)
+        if !norm.isFinite || norm < 0 || norm >= 1.0 { norm = 0 }
         let pos = norm * Double(count)
-        let i0 = Int(pos) % count
+        let i0 = min(count - 1, max(0, Int(pos)))
         let i1 = (i0 + 1) % count
         let f = Float(pos - floor(pos))
         return t[i0] * (1 - f) + t[i1] * f
@@ -217,8 +220,10 @@ public class LFO {
 
     /// Samples the current LFO waveform at an arbitrary phase in [0, 2pi).
     public func sampleWaveform(at p: Double) -> Float {
+        guard p.isFinite else { return 0.0 }
         var norm = p / AudioMath.twoPi
         norm -= floor(norm)
+        if !norm.isFinite || norm < 0 || norm >= 1.0 { norm = 0 }
         let normalizedPhase = norm
         let wrappedP = norm * AudioMath.twoPi
 

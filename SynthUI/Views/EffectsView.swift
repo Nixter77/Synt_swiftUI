@@ -86,33 +86,36 @@ struct EffectsView: View {
                     }
                 }
             ) {
-                HStack(spacing: 8) {
-                    if preset.delayTempoSync {
-                        VStack(spacing: 2) {
-                            Menu {
-                                ForEach(TimeDivision.allCases, id: \.self) { div in
-                                    Button(div.rawValue) { preset.delaySyncDivision = div }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        if preset.delayTempoSync {
+                            VStack(spacing: 2) {
+                                Menu {
+                                    ForEach(TimeDivision.allCases, id: \.self) { div in
+                                        Button(div.rawValue) { preset.delaySyncDivision = div }
+                                    }
+                                } label: {
+                                    Text(preset.delaySyncDivision.rawValue)
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundColor(theme.aFx)
+                                        .frame(width: 50, height: 26)
+                                        .background(theme.card)
+                                        .cornerRadius(4)
+                                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(theme.aFx.opacity(0.5), lineWidth: 1))
                                 }
-                            } label: {
-                                Text(preset.delaySyncDivision.rawValue)
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundColor(theme.aFx)
-                                    .frame(width: 50, height: 26)
-                                    .background(theme.card)
-                                    .cornerRadius(4)
-                                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(theme.aFx.opacity(0.5), lineWidth: 1))
+                                .menuStyle(.borderlessButton)
+                                Text("Sync")
+                                    .themeCaption(theme, size: 9)
+                                    .foregroundColor(theme.textDim)
                             }
-                            .menuStyle(.borderlessButton)
-                            Text("Sync")
-                                .themeCaption(theme, size: 9)
-                                .foregroundColor(theme.textDim)
+                            .frame(width: 50, height: 50)
+                        } else {
+                            KnobView(value: $preset.delayTime, range: 0.01...1.0, label: "Time", format: "%.2fs")
                         }
-                        .frame(width: 50, height: 50)
-                    } else {
-                        KnobView(value: $preset.delayTime, range: 0.01...1.0, label: "Time", format: "%.2fs")
+                        KnobView(value: $preset.delayFeedback, range: 0...0.9, label: "Feedback")
+                        KnobView(value: $preset.delayMix, range: 0...1, label: "Mix", target: .delayMix)
                     }
-                    KnobView(value: $preset.delayFeedback, range: 0...0.9, label: "Feedback")
-                    KnobView(value: $preset.delayMix, range: 0...1, label: "Mix", target: .delayMix)
+                    KnobView(value: $preset.delayModulation, range: 0...1, label: "Mod")
                 }
             }
 
@@ -148,7 +151,11 @@ struct EffectsView: View {
                         KnobView(value: $preset.reverbShimmer, range: 0...1, label: "Shimmer", format: "%.0f%%")
                     }
                     if preset.dspReverbEnabled {
-                        KnobView(value: $preset.reverbDamping, range: 0...1, label: "Damp")
+                        HStack(spacing: 8) {
+                            KnobView(value: $preset.reverbDamping, range: 0...1, label: "Damp")
+                            KnobView(value: $preset.reverbPreDelayMs, range: 0...80, label: "PreDly", format: "%.0fms")
+                            KnobView(value: $preset.reverbModulation, range: 0...1, label: "Mod")
+                        }
                     }
                 }
             }

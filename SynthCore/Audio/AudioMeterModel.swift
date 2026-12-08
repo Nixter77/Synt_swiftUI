@@ -16,12 +16,12 @@ public final class AudioMeterModel: ObservableObject {
     /// One VU segment is 1/20. Ignore smaller moves.
     public static let levelChangeThreshold: Float = 0.015
 
-    @Published public private(set) var outputLevel: Float = 0
-    @Published public private(set) var peakLevel: Float = 0
-    @Published public private(set) var outputLevelL: Float = 0
-    @Published public private(set) var outputLevelR: Float = 0
-    @Published public private(set) var peakLevelL: Float = 0
-    @Published public private(set) var peakLevelR: Float = 0
+    public private(set) var outputLevel: Float = 0
+    public private(set) var peakLevel: Float = 0
+    public private(set) var outputLevelL: Float = 0
+    public private(set) var outputLevelR: Float = 0
+    public private(set) var peakLevelL: Float = 0
+    public private(set) var peakLevelR: Float = 0
 
     private(set) var publishCount = 0
     private var lastOutput: Float = -1
@@ -63,6 +63,8 @@ public final class AudioMeterModel: ObservableObject {
         lastPeakL = pkL
         lastPeakR = pkR
         lastPublishTime = now
+        // Single coalesced notification instead of 6 separate @Published fires per tick.
+        objectWillChange.send()
         outputLevel = output
         peakLevel = peak
         outputLevelL = outL
@@ -74,6 +76,7 @@ public final class AudioMeterModel: ObservableObject {
     }
 
     public func resetDisplay() {
+        objectWillChange.send()
         lastOutput = 0
         lastPeak = 0
         lastOutputL = 0

@@ -10,7 +10,12 @@ public class ReverbEffect {
 
     public var wetDryMix: Float = 20.0 {
         didSet {
-            reverb.wetDryMix = wetDryMix
+            let clamped = wetDryMix.isFinite ? max(0.0, min(100.0, wetDryMix)) : 0.0
+            if clamped != wetDryMix {
+                wetDryMix = clamped
+                return
+            }
+            reverb.wetDryMix = clamped
         }
     }
 
@@ -43,7 +48,7 @@ public class ReverbEffect {
         case 1: return .mediumRoom
         case 2: return .mediumHall
         case 3: return .largeHall
-        default: return .largeHall
+        default: return .cathedral
         }
     }
 

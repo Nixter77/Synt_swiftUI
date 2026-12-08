@@ -55,12 +55,6 @@ struct AppleInsetWell: ViewModifier {
             .background(
                 RoundedRectangle(cornerRadius: radius)
                     .fill(theme.inset)
-                    .shadow(
-                        color: theme.cardShadow.color,
-                        radius: theme.cardShadow.radius,
-                        x: 0,
-                        y: theme.cardShadow.y
-                    )
             )
             .overlay(
                 RoundedRectangle(cornerRadius: radius)

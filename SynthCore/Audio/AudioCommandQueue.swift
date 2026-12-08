@@ -439,14 +439,14 @@ public final class AudioCommandQueue: @unchecked Sendable {
 
     @inline(__always)
     private func clearCriticalSideChannelBits() {
-        pendingNoteOffLo.store(0, ordering: .relaxed)
-        pendingNoteOffHi.store(0, ordering: .relaxed)
-        pendingArpKeyUpLo.store(0, ordering: .relaxed)
-        pendingArpKeyUpHi.store(0, ordering: .relaxed)
-        pendingMIDITransport.store(0, ordering: .relaxed)
+        _ = pendingNoteOffLo.exchange(0, ordering: .acquiringAndReleasing)
+        _ = pendingNoteOffHi.exchange(0, ordering: .acquiringAndReleasing)
+        _ = pendingArpKeyUpLo.exchange(0, ordering: .acquiringAndReleasing)
+        _ = pendingArpKeyUpHi.exchange(0, ordering: .acquiringAndReleasing)
+        _ = pendingMIDITransport.exchange(0, ordering: .acquiringAndReleasing)
         for i in 0..<16 {
-            (pendingMpeKeyUpLo + i).pointee.store(0, ordering: .relaxed)
-            (pendingMpeKeyUpHi + i).pointee.store(0, ordering: .relaxed)
+            _ = (pendingMpeKeyUpLo + i).pointee.exchange(0, ordering: .acquiringAndReleasing)
+            _ = (pendingMpeKeyUpHi + i).pointee.exchange(0, ordering: .acquiringAndReleasing)
         }
     }
 
@@ -579,6 +579,8 @@ public final class AudioCommandQueue: @unchecked Sendable {
         guard ringEmpty else { return false }
         if pendingClearAll.load(ordering: .acquiring) { return false }
         if pendingResetPatch.load(ordering: .acquiring) { return false }
+        if pendingSustain.load(ordering: .acquiring) != 0 { return false }
+        if pendingMIDITransport.load(ordering: .acquiring) != 0 { return false }
         if pendingNoteOffLo.load(ordering: .acquiring) != 0 { return false }
         if pendingNoteOffHi.load(ordering: .acquiring) != 0 { return false }
         if pendingArpKeyUpLo.load(ordering: .acquiring) != 0 { return false }

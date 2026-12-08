@@ -75,6 +75,11 @@ struct ContentView: View {
                                 bpm: $audioEngine.preset.bpm,
                                 isPlaying: $stepSequencer.isPlaying
                             )
+                            .overlay {
+                                if stepSequencer.isPlaying {
+                                    SequencerPlayheadPoller(audioEngine: audioEngine, stepSequencer: stepSequencer)
+                                }
+                            }
                             .transition(.opacity.combined(with: .move(edge: .top)))
                         }
                     }
@@ -91,11 +96,6 @@ struct ContentView: View {
                 numberOfOctaves: 4
             )
             .padding(.bottom, 8)
-        }
-        // Playhead only. The clock itself runs on the audio thread.
-        .onReceive(Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()) { _ in
-            guard showSequencer, stepSequencer.isPlaying else { return }
-            stepSequencer.currentStep = audioEngine.sequencerDisplayStep
         }
         .onChange(of: stepSequencer.isPlaying) { _, _ in
             publishSequencerSnapshot()
@@ -202,15 +202,34 @@ struct ContentView: View {
             formatter.dateFormat = "yyyyMMdd_HHmmss"
             savePanel.nameFieldStringValue = "Synt_Recording_\(formatter.string(from: Date())).wav"
             savePanel.begin { response in
-                if response == .OK, let destination = savePanel.url {
-                    try? FileManager.default.removeItem(at: destination)
-                    try? FileManager.default.copyItem(at: tempURL, to: destination)
+                defer { try? FileManager.default.removeItem(at: tempURL) }
+                guard response == .OK, let destination = savePanel.url else { return }
+                do {
+                    try Self.saveRecordingFile(from: tempURL, to: destination)
+                } catch {
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = "Couldn't save recording"
+                    alert.informativeText = error.localizedDescription
+                    alert.runModal()
                 }
             }
             #endif
         } else {
             audioEngine.startRecording()
         }
+    }
+
+    static func saveRecordingFile(from tempURL: URL, to destination: URL) throws {
+        if tempURL.standardizedFileURL == destination.standardizedFileURL {
+            return
+        }
+        let fm = FileManager.default
+        let stagedURL = destination.deletingLastPathComponent()
+            .appendingPathComponent(".\(destination.lastPathComponent).tmp-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: stagedURL) }
+        try fm.copyItem(at: tempURL, to: stagedURL)
+        _ = try fm.replaceItemAt(destination, withItemAt: stagedURL)
     }
 
     /// External clock shows the locked tempo. Internal clock shows the slider.
@@ -276,21 +295,21 @@ struct ContentView: View {
             } label: {
                 HStack(spacing: 4) {
                     Circle()
-                        .fill(audioEngine.isRecording ? Color.red : theme.textFaint)
+                        .fill(audioEngine.isRecording ? theme.destructive : theme.textFaint)
                         .frame(width: 7, height: 7)
                     Text("REC")
                         .font(theme.monoFont(size: 11, weight: .bold))
-                        .foregroundColor(audioEngine.isRecording ? Color.red : theme.textDim)
+                        .foregroundColor(audioEngine.isRecording ? theme.destructive : theme.textDim)
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 4)
                 .background(
                     RoundedRectangle(cornerRadius: 6)
-                        .fill(audioEngine.isRecording ? Color.red.opacity(0.18) : theme.panel)
+                        .fill(audioEngine.isRecording ? theme.destructive.opacity(0.18) : theme.panel)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 6)
-                        .stroke(audioEngine.isRecording ? Color.red : theme.border, lineWidth: 0.5)
+                        .stroke(audioEngine.isRecording ? theme.destructive : theme.border, lineWidth: 0.5)
                 )
             }
             .buttonStyle(.plain)
@@ -368,7 +387,8 @@ struct ContentView: View {
                 LargeKnobView(
                     value: $audioEngine.preset.masterVolume,
                     range: 0...1,
-                    label: "Master"
+                    label: "Master",
+                    defaultValue: SynthPreset.defaultPreset.masterVolume
                 )
 
                 Button {
@@ -404,6 +424,22 @@ struct ContentView: View {
 
     private var controlsSection: some View {
         SynthControlGrid(audioEngine: audioEngine)
+    }
+}
+
+/// Isolated 30 Hz playhead poller mounted only while the sequencer panel is open and playing,
+/// so idle ContentView never receives 30 Hz timer ticks.
+private struct SequencerPlayheadPoller: View {
+    let audioEngine: AudioEngine
+    let stepSequencer: StepSequencer
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .onReceive(Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()) { _ in
+                stepSequencer.currentStep = audioEngine.sequencerDisplayStep
+            }
     }
 }
 

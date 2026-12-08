@@ -90,22 +90,22 @@ public final class DSPFormantFilter {
         }
     }
 
-    // Parameters
+    // Parameters — compare against last *baked* value so slow LFO/MSEG ramps never freeze in an incremental deadband.
     public var vowel: Float = 0.0 {
         didSet {
-            if abs(oldValue - vowel) > 1.0e-4 { isDirty = true }
+            if abs(bakedVowel - vowel) > 1.0e-4 || !vowel.isFinite { isDirty = true }
         }
     }
 
     public var q: Float = 6.0 {
         didSet {
-            if abs(oldValue - q) > 1.0e-4 { isDirty = true }
+            if abs(bakedQ - q) > 1.0e-4 || !q.isFinite { isDirty = true }
         }
     }
 
     public var resonance: Float = 0.5 {
         didSet {
-            if abs(oldValue - resonance) > 1.0e-4 { isDirty = true }
+            if abs(bakedResonance - resonance) > 1.0e-4 || !resonance.isFinite { isDirty = true }
         }
     }
 
@@ -114,15 +114,29 @@ public final class DSPFormantFilter {
     // DSP state
     private var sampleRate: Float = 44100.0
     private var isDirty: Bool = true
+    private var bakedVowel: Float = -10.0
+    private var bakedQ: Float = -10.0
+    private var bakedResonance: Float = -10.0
 
     // 5 formant bands
     private var coeffs: (ResonatorCoeffs, ResonatorCoeffs, ResonatorCoeffs, ResonatorCoeffs, ResonatorCoeffs)
     private var statesL: (ResonatorState, ResonatorState, ResonatorState, ResonatorState, ResonatorState)
     private var statesR: (ResonatorState, ResonatorState, ResonatorState, ResonatorState, ResonatorState)
 
-    // Preallocated buffers for block processing
-    private var scratchBufferL: [Float] = []
-    private var scratchBufferR: [Float] = []
+    /// Copies precomputed 5-band coefficients from a shared template filter so polyphonic voices
+    /// never recompute 10 trig calls per voice per sample when vowel/resonance match.
+    @inline(__always)
+    public func adoptSharedCoeffs(from template: DSPFormantFilter) {
+        template.updateCoefficientsIfNeeded()
+        coeffs = template.coeffs
+        bakedVowel = template.bakedVowel
+        bakedQ = template.bakedQ
+        bakedResonance = template.bakedResonance
+        sampleRate = template.sampleRate
+        vowel = template.vowel
+        resonance = template.resonance
+        isDirty = false
+    }
 
     public init(sampleRate: Double = 44100.0, maxFrames: Int = 512) {
         let dummy = ResonatorCoeffs()
@@ -134,11 +148,8 @@ public final class DSPFormantFilter {
     }
 
     public func prepare(sampleRate: Double, maxFrames: Int) {
+        _ = maxFrames
         self.sampleRate = max(8000.0, Float(sampleRate))
-        if scratchBufferL.count < maxFrames {
-            scratchBufferL = Array(repeating: 0.0, count: maxFrames)
-            scratchBufferR = Array(repeating: 0.0, count: maxFrames)
-        }
         isDirty = true
         updateCoefficientsIfNeeded()
     }
@@ -160,9 +171,10 @@ public final class DSPFormantFilter {
     @inline(__always)
     public func process(_ input: Float) -> Float {
         updateCoefficientsIfNeeded()
-        if mix <= 0.0001 { return input }
+        let safeIn = input.isFinite ? input : 0.0
+        if mix <= 0.0001 { return safeIn }
 
-        let inClamped = max(-3.0, min(3.0, input))
+        let inClamped = max(-3.0, min(3.0, safeIn))
 
         var out: Float = 0.0
         out += statesL.0.process(inClamped, coeffs: coeffs.0)
@@ -171,20 +183,22 @@ public final class DSPFormantFilter {
         out += statesL.3.process(inClamped, coeffs: coeffs.3)
         out += statesL.4.process(inClamped, coeffs: coeffs.4)
 
-        // Soft limit output
-        out = max(-3.0, min(3.0, out))
+        // Smooth C1 soft ceiling instead of hard brickwall clip
+        out = AudioMath.cleanCeiling(out, knee: 2.2, ceiling: 3.0)
 
         if mix >= 0.9999 { return out }
-        return input + mix * (out - input)
+        return safeIn + mix * (out - safeIn)
     }
 
     @inline(__always)
     public func process(inputL: Float, inputR: Float) -> (Float, Float) {
         updateCoefficientsIfNeeded()
-        if mix <= 0.0001 { return (inputL, inputR) }
+        let safeL = inputL.isFinite ? inputL : 0.0
+        let safeR = inputR.isFinite ? inputR : 0.0
+        if mix <= 0.0001 { return (safeL, safeR) }
 
-        let inL = max(-3.0, min(3.0, inputL))
-        let inR = max(-3.0, min(3.0, inputR))
+        let inL = max(-3.0, min(3.0, safeL))
+        let inR = max(-3.0, min(3.0, safeR))
 
         var outL: Float = 0.0
         outL += statesL.0.process(inL, coeffs: coeffs.0)
@@ -200,11 +214,11 @@ public final class DSPFormantFilter {
         outR += statesR.3.process(inR, coeffs: coeffs.3)
         outR += statesR.4.process(inR, coeffs: coeffs.4)
 
-        outL = max(-3.0, min(3.0, outL))
-        outR = max(-3.0, min(3.0, outR))
+        outL = AudioMath.cleanCeiling(outL, knee: 2.2, ceiling: 3.0)
+        outR = AudioMath.cleanCeiling(outR, knee: 2.2, ceiling: 3.0)
 
         if mix >= 0.9999 { return (outL, outR) }
-        return (inputL + mix * (outL - inputL), inputR + mix * (outR - inputR))
+        return (safeL + mix * (outL - safeL), safeR + mix * (outR - safeR))
     }
 
     public func process(
@@ -227,7 +241,13 @@ public final class DSPFormantFilter {
         guard isDirty else { return }
         isDirty = false
 
-        let v = max(0.0, min(4.0, vowel))
+        let v = vowel.isFinite ? max(0.0, min(4.0, vowel)) : 0.0
+        let safeQ = q.isFinite ? q : 6.0
+        let safeRes = resonance.isFinite ? max(0.0, min(1.0, resonance)) : 0.5
+        bakedVowel = v
+        bakedQ = safeQ
+        bakedResonance = safeRes
+
         let baseIdx = min(3, Int(v))
         let frac = v - Float(baseIdx)
         let nextIdx = baseIdx + 1
@@ -248,7 +268,7 @@ public final class DSPFormantFilter {
         let g4 = (1.0 - frac) * t0.g4 + frac * t1.g4
         let g5 = (1.0 - frac) * t0.g5 + frac * t1.g5
 
-        let effectiveQ = max(0.5, min(40.0, q * (1.0 + resonance * 3.0)))
+        let effectiveQ = max(0.5, min(40.0, safeQ * (1.0 + safeRes * 3.0)))
 
         coeffs.0 = makeBandpass(frequency: f1, q: effectiveQ, gain: g1)
         coeffs.1 = makeBandpass(frequency: f2, q: effectiveQ * 1.1, gain: g2)

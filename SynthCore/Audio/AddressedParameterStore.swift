@@ -37,7 +37,7 @@ public final class AddressedParameterStore: @unchecked Sendable {
 
     /// Any thread. Stores the value and marks it for the render thread.
     public func set(_ address: UInt64, _ value: Float) {
-        guard address < UInt64(Self.capacity) else { return }
+        guard address < UInt64(Self.capacity), value.isFinite else { return }
         record(address, value)
         (dirty + Int(address >> 6)).pointee.bitwiseOr(UInt64(1) << (address & 63), ordering: .releasing)
     }
@@ -45,7 +45,7 @@ public final class AddressedParameterStore: @unchecked Sendable {
     /// Any thread. Stores the value without asking the render to apply it
     /// (the render already did, e.g. a scheduled host event).
     public func record(_ address: UInt64, _ value: Float) {
-        guard address < UInt64(Self.capacity) else { return }
+        guard address < UInt64(Self.capacity), value.isFinite else { return }
         (bits + Int(address)).pointee.store(value.bitPattern, ordering: .releasing)
     }
 

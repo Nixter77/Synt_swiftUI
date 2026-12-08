@@ -52,22 +52,42 @@ public final class SequencerTransport: @unchecked Sendable {
         }
     }
 
-    private let sequence = Atomic<UInt64>(0)
-    private let revision = Atomic<UInt64>(0)
-    private let displayStep = Atomic<Int>(0)
-    private var writeSequence: UInt64 = 0
+    private static let bankCount = 3
+    private static let hasNewDataFlag = 0x80
 
-    private var playing = false
-    private var swing: Float = 0
-    private var bpm: Float = 120
-    private var rootNote: Int = 60
-    private var length: Int = 16
-    private var gate: Float = SequencerTransport.defaultGate
-    private var generation: UInt32 = 0
-    private var steps: [SequencerStepRT]
+    private struct BankMeta {
+        var playing: Bool = false
+        var swing: Float = 0
+        var bpm: Float = 120
+        var rootNote: Int = 60
+        var length: Int = 16
+        var gate: Float = SequencerTransport.defaultGate
+        var generation: UInt32 = 0
+        var revision: UInt64 = 0
+    }
+
+    private let displayStep = Atomic<Int>(0)
+    private let sharedBank = Atomic<Int>(2)
+    private let writerLock = Mutex(())
+    private var writeBank = 0
+    private var readBank = 1
+    private var writeRevision: UInt64 = 0
+
+    private let metas: UnsafeMutablePointer<BankMeta>
+    private let stepBanks: UnsafeMutablePointer<SequencerStepRT>
 
     public init() {
-        steps = Array(repeating: SequencerStepRT(), count: Self.stepCount)
+        metas = .allocate(capacity: Self.bankCount)
+        metas.initialize(repeating: BankMeta(), count: Self.bankCount)
+        stepBanks = .allocate(capacity: Self.bankCount * Self.stepCount)
+        stepBanks.initialize(repeating: SequencerStepRT(), count: Self.bankCount * Self.stepCount)
+    }
+
+    deinit {
+        metas.deinitialize(count: Self.bankCount)
+        metas.deallocate()
+        stepBanks.deinitialize(count: Self.bankCount * Self.stepCount)
+        stepBanks.deallocate()
     }
 
     public var currentDisplayStep: Int {
@@ -78,7 +98,7 @@ public final class SequencerTransport: @unchecked Sendable {
         displayStep.store(step, ordering: .relaxed)
     }
 
-    /// UI thread. Copies into the preallocated slot, then publishes.
+    /// UI thread (writers serialized). Writes an idle triple-buffer bank and atomically swaps.
     public func publish(
         playing: Bool,
         swing: Float,
@@ -89,74 +109,70 @@ public final class SequencerTransport: @unchecked Sendable {
         gate: Float,
         patternSteps: [SequencerStep]
     ) {
-        let odd = writeSequence &+ 1
-        sequence.store(odd, ordering: .releasing)
+        writerLock.withLock { _ in
+            let bank = writeBank
+            writeRevision &+= 1
 
-        self.playing = playing
-        self.swing = min(1, max(0, swing))
-        self.bpm = max(20, bpm)
-        self.rootNote = max(0, min(127, rootNote))
-        self.length = max(1, min(Self.stepCount, length))
-        self.gate = min(1, max(0.05, gate))
-        self.generation = generation
+            let safeSwing = swing.isFinite ? min(1, max(0, swing)) : 0
+            let safeBpm = bpm.isFinite ? min(300, max(20, bpm)) : 120
+            let safeGate = gate.isFinite ? min(1, max(0.05, gate)) : Self.defaultGate
+            metas[bank] = BankMeta(
+                playing: playing,
+                swing: safeSwing,
+                bpm: safeBpm,
+                rootNote: max(0, min(127, rootNote)),
+                length: max(1, min(Self.stepCount, length)),
+                gate: safeGate,
+                generation: generation,
+                revision: writeRevision
+            )
 
-        let n = min(Self.stepCount, patternSteps.count)
-        for i in 0..<n {
-            steps[i].isActive = patternSteps[i].isActive
-            steps[i].noteOffset = Int16(max(-48, min(48, patternSteps[i].noteOffset)))
-            steps[i].octave = Int8(max(-2, min(2, patternSteps[i].octave)))
-            steps[i].velocity = min(1, max(0, patternSteps[i].velocity))
-            steps[i].tie = patternSteps[i].tie
-            steps[i].gate = min(1, max(0.05, patternSteps[i].gate))
-            steps[i].ratchet = UInt8(max(1, min(4, patternSteps[i].ratchet)))
-            steps[i].probability = min(1.0, max(0.0, patternSteps[i].probability))
+            let base = stepBanks + bank * Self.stepCount
+            let n = min(Self.stepCount, patternSteps.count)
+            for i in 0..<n {
+                let s = patternSteps[i]
+                base[i] = SequencerStepRT(
+                    isActive: s.isActive,
+                    noteOffset: Int16(max(-48, min(48, s.noteOffset))),
+                    octave: Int8(max(-2, min(2, s.octave))),
+                    velocity: s.velocity.isFinite ? min(1, max(0, s.velocity)) : 0.8,
+                    tie: s.tie,
+                    gate: s.gate.isFinite ? min(1, max(0.05, s.gate)) : Self.defaultGate,
+                    ratchet: UInt8(max(1, min(4, s.ratchet))),
+                    probability: s.probability.isFinite ? min(1.0, max(0.0, s.probability)) : 1.0
+                )
+            }
+            for i in n..<Self.stepCount {
+                base[i] = SequencerStepRT()
+            }
+
+            let previous = sharedBank.exchange(bank | Self.hasNewDataFlag, ordering: .acquiringAndReleasing)
+            writeBank = previous & 0x03
         }
-        for i in n..<Self.stepCount {
-            steps[i] = SequencerStepRT()
-        }
-
-        let even = writeSequence &+ 2
-        writeSequence = even
-        sequence.store(even, ordering: .releasing)
-        revision.store(even, ordering: .releasing)
     }
 
-    /// Audio thread. Returns true when `generation` changed (transport start/stop/reset).
+    /// Audio thread (single reader). Wait-free triple-buffer pull; returns true when `generation` changed.
     public func pullIfChanged(into mirror: inout Mirror) -> Bool {
-        let rev = revision.load(ordering: .acquiring)
-        if rev == mirror.seenRevision { return false }
-
-        let s1 = sequence.load(ordering: .acquiring)
-        if s1 != rev || (s1 & 1) != 0 { return false }
-
-        let playing = self.playing
-        let swing = self.swing
-        let bpm = self.bpm
-        let rootNote = self.rootNote
-        let length = self.length
-        let gate = self.gate
-        let generation = self.generation
-        for i in 0..<Self.stepCount {
-            mirror.scratch[i] = steps[i]
+        if (sharedBank.load(ordering: .acquiring) & Self.hasNewDataFlag) != 0 {
+            let previous = sharedBank.exchange(readBank, ordering: .acquiringAndReleasing)
+            readBank = previous & 0x03
         }
+        let meta = metas[readBank]
+        if meta.revision == mirror.seenRevision { return false }
 
-        // Keep the plain reads above from sinking below the re-check (ARM).
-        atomicMemoryFence(ordering: .acquiring)
-        let s2 = sequence.load(ordering: .relaxed)
-        if s2 != s1 { return false }
-
+        let base = stepBanks + readBank * Self.stepCount
         for i in 0..<Self.stepCount {
-            mirror.steps[i] = mirror.scratch[i]
+            mirror.steps[i] = base[i]
         }
-        let generationChanged = generation != mirror.generation
-        mirror.playing = playing
-        mirror.swing = swing
-        mirror.bpm = bpm
-        mirror.rootNote = rootNote
-        mirror.length = length
-        mirror.gate = gate
-        mirror.generation = generation
-        mirror.seenRevision = rev
+        let generationChanged = meta.generation != mirror.generation
+        mirror.playing = meta.playing
+        mirror.swing = meta.swing
+        mirror.bpm = meta.bpm
+        mirror.rootNote = meta.rootNote
+        mirror.length = meta.length
+        mirror.gate = meta.gate
+        mirror.generation = meta.generation
+        mirror.seenRevision = meta.revision
         return generationChanged
     }
 }

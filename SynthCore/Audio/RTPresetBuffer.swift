@@ -63,6 +63,7 @@ public struct RTPresetSnapshot: Sendable {
     public var filterType: FilterType = .lowPass
     public var filterCutoff: Float = 5000.0
     public var filterResonance: Float = 0.5
+    public var filterResonanceComp: Float = 0.0
     public var filterDrive: Float = 0.0
     public var filterEnvAmount: Float = 0.0
     public var filterKeyTracking: Float = 0.0
@@ -168,6 +169,8 @@ public struct RTPresetSnapshot: Sendable {
     public var filterFeedback: Float = 0
     public var dspReverbEnabled: Bool = false
     public var reverbDamping: Float = 0.4
+    public var reverbPreDelayMs: Float = 0.0
+    public var reverbModulation: Float = 0.0
     public var osc2FixedFrequency: Bool = false
     public var osc2FrequencyHz: Float = 440
     public var sceneHPFEnabled: Bool = false
@@ -233,6 +236,7 @@ public struct RTPresetSnapshot: Sendable {
     public var delayTempoSync: Bool = false
     public var delaySyncDivision: TimeDivision = .eighth
     public var delayEffectiveTime: Float = 0.3
+    public var delayModulation: Float = 0.0
 
     public var distortionEnabled: Bool = false
     public var distortionType: DistortionType = .softClip
@@ -316,6 +320,7 @@ public struct RTPresetSnapshot: Sendable {
         filterType = preset.filterType
         filterCutoff = preset.filterCutoff
         filterResonance = preset.filterResonance
+        filterResonanceComp = max(0, min(1, preset.filterResonanceComp))
         filterDrive = min(1, max(0, preset.filterDrive))
         filterEnvAmount = max(-1, min(1, preset.filterEnvelopeAmount))
         filterKeyTracking = max(0, min(1, preset.filterKeyTracking))
@@ -424,6 +429,8 @@ public struct RTPresetSnapshot: Sendable {
         filterFeedback = max(-1, min(1, preset.filterFeedback))
         dspReverbEnabled = preset.dspReverbEnabled || rendersAllReverbInDSP
         reverbDamping = max(0, min(1, preset.reverbDamping))
+        reverbPreDelayMs = max(0, min(80, preset.reverbPreDelayMs))
+        reverbModulation = max(0, min(1, preset.reverbModulation))
         osc2FixedFrequency = preset.osc2FixedFrequency
         osc2FrequencyHz = max(20, min(8000, preset.osc2FrequencyHz))
         sceneHPFEnabled = preset.sceneHPFEnabled
@@ -500,6 +507,7 @@ public struct RTPresetSnapshot: Sendable {
         self.rendersAllDelayInDSP = rendersAllDelayInDSP
         delayTempoSync = preset.delayTempoSync
         delaySyncDivision = preset.delaySyncDivision
+        delayModulation = max(0, min(1, preset.delayModulation))
 
         distortionEnabled = preset.distortionEnabled
         distortionType = preset.distortionType

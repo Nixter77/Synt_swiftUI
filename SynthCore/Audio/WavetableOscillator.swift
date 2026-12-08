@@ -147,24 +147,32 @@ public struct Wavetable {
         guard !data.isEmpty else { throw WavetableError.insufficientSamples(found: 0, required: 8) }
 
         // 1. Check for "WTZ1" magic header
-        if data.count >= 16 {
+        if data.count > 16 {
+            let start = data.startIndex
             var magic: UInt32 = 0
-            _ = withUnsafeMutableBytes(of: &magic) { data.copyBytes(to: $0, from: 0..<4) }
+            _ = withUnsafeMutableBytes(of: &magic) { data.copyBytes(to: $0, from: start..<(start + 4)) }
             if magic == compressedMagic {
                 var declaredSize: Int32 = 0
-                _ = withUnsafeMutableBytes(of: &declaredSize) { data.copyBytes(to: $0, from: 4..<8) }
+                _ = withUnsafeMutableBytes(of: &declaredSize) { data.copyBytes(to: $0, from: (start + 4)..<(start + 8)) }
                 // R11-5: Check decompressed size limit BEFORE inflating!
                 guard declaredSize >= 8 && declaredSize <= Int32(maxSerializedBytes) else {
                     throw WavetableError.decompressedSizeExceedsLimit(found: Int(declaredSize), max: maxSerializedBytes)
                 }
-                let payload = data.subdata(in: 16..<data.count)
+                let payload = data.subdata(in: (start + 16)..<data.endIndex)
+                guard !payload.isEmpty else {
+                    throw WavetableError.insufficientSamples(found: 0, required: 8)
+                }
                 var dest = [UInt8](repeating: 0, count: Int(declaredSize) + 1)
-                let decoded = payload.withUnsafeBytes { srcPtr in
+                let decoded: Int = payload.withUnsafeBytes { srcPtr in
                     dest.withUnsafeMutableBytes { dstPtr in
-                        compression_decode_buffer(
-                            dstPtr.bindMemory(to: UInt8.self).baseAddress!,
+                        guard let srcBase = srcPtr.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                              let dstBase = dstPtr.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                            return 0
+                        }
+                        return compression_decode_buffer(
+                            dstBase,
                             dstPtr.count,
-                            srcPtr.bindMemory(to: UInt8.self).baseAddress!,
+                            srcBase,
                             srcPtr.count,
                             nil,
                             COMPRESSION_ZLIB
@@ -177,17 +185,28 @@ public struct Wavetable {
                 let uncompressed = Data(bytes: dest, count: decoded)
                 return try parseRawSerialized(uncompressed, name: name)
             }
+        } else if data.count == 16 {
+            let start = data.startIndex
+            var magic: UInt32 = 0
+            _ = withUnsafeMutableBytes(of: &magic) { data.copyBytes(to: $0, from: start..<(start + 4)) }
+            if magic == compressedMagic {
+                throw WavetableError.insufficientSamples(found: 0, required: 8)
+            }
         }
 
         // 2. Legacy zlib (without magic header) or zip-bomb payload
         // Inflate into a strictly bounded buffer of size maxSerializedBytes + 1
         var dest = [UInt8](repeating: 0, count: maxSerializedBytes + 1)
-        let decoded = data.withUnsafeBytes { srcPtr in
+        let decoded: Int = data.withUnsafeBytes { srcPtr in
             dest.withUnsafeMutableBytes { dstPtr in
-                compression_decode_buffer(
-                    dstPtr.bindMemory(to: UInt8.self).baseAddress!,
+                guard let srcBase = srcPtr.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                      let dstBase = dstPtr.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                    return 0
+                }
+                return compression_decode_buffer(
+                    dstBase,
                     dstPtr.count,
-                    srcPtr.bindMemory(to: UInt8.self).baseAddress!,
+                    srcBase,
                     srcPtr.count,
                     nil,
                     COMPRESSION_ZLIB
@@ -217,32 +236,44 @@ public struct Wavetable {
         guard uncompressedData.count >= 8, uncompressedData.count <= maxSerializedBytes else {
             throw WavetableError.decompressedSizeExceedsLimit(found: uncompressedData.count, max: maxSerializedBytes)
         }
+        let start = uncompressedData.startIndex
         var fCount: Int32 = 0
         var sCount: Int32 = 0
-        _ = withUnsafeMutableBytes(of: &fCount) { uncompressedData.copyBytes(to: $0, from: 0..<4) }
-        _ = withUnsafeMutableBytes(of: &sCount) { uncompressedData.copyBytes(to: $0, from: 4..<8) }
+        _ = withUnsafeMutableBytes(of: &fCount) { uncompressedData.copyBytes(to: $0, from: start..<(start + 4)) }
+        _ = withUnsafeMutableBytes(of: &sCount) { uncompressedData.copyBytes(to: $0, from: (start + 4)..<(start + 8)) }
         guard fCount > 0, sCount > 0, fCount <= Int32(maxFramesLimit), sCount <= Int32(maxSamplesPerFrameLimit) else {
             throw WavetableError.unsupportedAudioFormat
         }
-        let totalFloats = Int(fCount * sCount)
+        let totalFloats = Int(fCount) * Int(sCount)
         guard uncompressedData.count >= 8 + totalFloats * MemoryLayout<Float>.size else {
             throw WavetableError.insufficientSamples(found: uncompressedData.count, required: 8 + totalFloats * MemoryLayout<Float>.size)
         }
 
         var frames: [[Float]] = []
         frames.reserveCapacity(Int(fCount))
-        var offset = 8
+        var offset = start + 8
+        let byteSpan = Int(sCount) * 4
         for _ in 0..<fCount {
             var frame = [Float](repeating: 0, count: Int(sCount))
             frame.withUnsafeMutableBufferPointer { ptr in
                 if let base = ptr.baseAddress {
-                    uncompressedData.copyBytes(to: UnsafeMutableBufferPointer(start: base, count: Int(sCount)), from: offset..<(offset + Int(sCount) * 4))
+                    uncompressedData.copyBytes(to: UnsafeMutableBufferPointer(start: base, count: Int(sCount)), from: offset..<(offset + byteSpan))
+                }
+            }
+            for i in 0..<frame.count {
+                let s = frame[i]
+                if !s.isFinite {
+                    frame[i] = 0
+                } else if s > 100 {
+                    frame[i] = 100
+                } else if s < -100 {
+                    frame[i] = -100
                 }
             }
             frames.append(frame)
-            offset += Int(sCount) * 4
+            offset += byteSpan
         }
-        return Wavetable(name: name, frames: frames)
+        return Wavetable(name: String(name.prefix(64)), frames: frames)
     }
 }
 
@@ -351,10 +382,21 @@ public struct LFOShapeTable {
         // is impossible by design, not by convention.
         let raw = ShapeArena.carve(byteCount: MemoryLayout<LFOShapeTable>.stride + n * MemoryLayout<Float>.stride)
         let d = (raw + MemoryLayout<LFOShapeTable>.stride).bindMemory(to: Float.self, capacity: n)
-        if frame.isEmpty { d.initialize(to: 0) } else { d.initialize(from: frame, count: frame.count) }
-        // SYNT_17 R14-5: normalize to peak 1 so a quiet user table still gives a full-depth LFO.
-        let peak = frame.reduce(Float(0)) { max($0, abs($1)) }
-        if peak > 1e-6 { for i in 0..<frame.count { d[i] /= peak } }
+        if frame.isEmpty {
+            d.initialize(to: 0)
+        } else {
+            var peak: Float = 0
+            for i in 0..<frame.count {
+                let s = frame[i].isFinite ? max(-100, min(100, frame[i])) : 0
+                d.advanced(by: i).initialize(to: s)
+                let a = abs(s)
+                if a > peak { peak = a }
+            }
+            // SYNT_17 R14-5: normalize to peak 1 so a quiet user table still gives a full-depth LFO.
+            if peak > 1e-6 && peak.isFinite {
+                for i in 0..<frame.count { d[i] /= peak }
+            }
+        }
         let p = raw.bindMemory(to: LFOShapeTable.self, capacity: 1)
         p.initialize(to: LFOShapeTable(data: UnsafePointer(d), count: frame.isEmpty ? 1 : frame.count))
 #if DEBUG
@@ -719,18 +761,32 @@ public final class WavetableOscillator {
 
     /// Parses a standard PCM / Float32 WAV or AIFF file (Serum format: 2048 samples per frame, up to maxFrames).
     public static func parseAudioFile(url: URL, samplesPerFrame: Int = 2048, maxFrames: Int = 64) throws -> Wavetable {
+        let safeSPF = max(1, min(Wavetable.maxSamplesPerFrameLimit, samplesPerFrame))
+        let safeMaxFrames = max(1, min(Wavetable.maxFramesLimit, maxFrames))
+        if let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]) {
+            if values.isRegularFile == false {
+                throw WavetableError.unsupportedAudioFormat
+            }
+            if let fileSize = values.fileSize, fileSize > 64 * 1024 * 1024 {
+                throw WavetableError.fileTooLarge
+            }
+        }
         let file = try AVAudioFile(forReading: url)
         let processingFormat = file.processingFormat
+        let channelCount = Int(processingFormat.channelCount)
+        guard channelCount >= 1 && channelCount <= 16 else {
+            throw WavetableError.unsupportedAudioFormat
+        }
         let length = file.length
 
         // Guard against negative or > 2^32 frames
         guard length > 0, length <= Int64(UInt32.max) else {
             throw WavetableError.fileTooLarge
         }
-        guard length >= Int64(samplesPerFrame) else {
-            throw WavetableError.insufficientSamples(found: Int(length), required: samplesPerFrame)
+        guard length >= Int64(safeSPF) else {
+            throw WavetableError.insufficientSamples(found: Int(length), required: safeSPF)
         }
-        let framesToRead = min(AVAudioFrameCount(length), AVAudioFrameCount(samplesPerFrame * maxFrames))
+        let framesToRead = min(AVAudioFrameCount(length), AVAudioFrameCount(safeSPF * safeMaxFrames))
         guard let buffer = AVAudioPCMBuffer(pcmFormat: processingFormat, frameCapacity: framesToRead) else {
             throw WavetableError.bufferCreationFailed
         }
@@ -738,30 +794,28 @@ public final class WavetableOscillator {
         guard let channelData = buffer.floatChannelData else {
             throw WavetableError.unsupportedAudioFormat
         }
-        let channelCount = Int(processingFormat.channelCount)
-        guard channelCount > 0 else { throw WavetableError.unsupportedAudioFormat }
 
         let totalRead = Int(buffer.frameLength)
-        let numFrames = min(maxFrames, totalRead / samplesPerFrame)
+        let numFrames = min(safeMaxFrames, totalRead / safeSPF)
         guard numFrames > 0 else {
-            throw WavetableError.insufficientSamples(found: totalRead, required: samplesPerFrame)
+            throw WavetableError.insufficientSamples(found: totalRead, required: safeSPF)
         }
 
         let invChannels = 1.0 / Float(channelCount)
         var frames: [[Float]] = []
         frames.reserveCapacity(numFrames)
         for f in 0..<numFrames {
-            let offset = f * samplesPerFrame
-            var rawFrame = [Float](repeating: 0, count: samplesPerFrame)
+            let offset = f * safeSPF
+            var rawFrame = [Float](repeating: 0, count: safeSPF)
             if channelCount == 1 {
                 let ch0 = channelData[0]
-                for i in 0..<samplesPerFrame {
+                for i in 0..<safeSPF {
                     let s = ch0[offset + i]
                     rawFrame[i] = (s.isNaN || s.isInfinite) ? 0.0 : s
                 }
             } else {
                 // Downmix all channels (handles stereo, quad, 5.1, >2 channels)
-                for i in 0..<samplesPerFrame {
+                for i in 0..<safeSPF {
                     var sum: Float = 0
                     for ch in 0..<channelCount {
                         let s = channelData[ch][offset + i]
@@ -774,7 +828,8 @@ public final class WavetableOscillator {
             }
             frames.append(cleanAndConditionFrame(rawFrame))
         }
-        let baseName = url.deletingPathExtension().lastPathComponent
+        let rawName = url.deletingPathExtension().lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseName = String(rawName.prefix(64))
         return Wavetable(name: baseName.isEmpty ? "User" : baseName, frames: frames)
     }
 
@@ -1015,13 +1070,14 @@ public final class WavetableOscillator {
     /// SYNT_25 R21-2: cached frame split (render-owned). Same arithmetic as the pre-SYNT_24 inline code.
     @inline(__always)
     private func frameSplit(_ position: Float, _ frameCount: Int) -> (Int, Int, Float) {
-        if position.bitPattern != fmCachePosBits || frameCount != fmCacheCount {
-            let framePos = position * Float(max(0, frameCount - 1))
+        let safePos: Float = position.isFinite ? max(0, min(1, position)) : 0
+        if safePos.bitPattern != fmCachePosBits || frameCount != fmCacheCount {
+            let framePos = safePos * Float(max(0, frameCount - 1))
             let i1 = max(0, min(frameCount - 1, Int(framePos)))
             fmCacheIdx1 = i1
             fmCacheIdx2 = min(i1 + 1, frameCount - 1)
             fmCacheFrac = framePos - Float(i1)
-            fmCachePosBits = position.bitPattern
+            fmCachePosBits = safePos.bitPattern
             fmCacheCount = frameCount
         }
         return (fmCacheIdx1, fmCacheIdx2, fmCacheFrac)
@@ -1087,7 +1143,8 @@ public final class WavetableOscillator {
         lfoShapeBits.store(lfoBits, ordering: .releasing)
         framePosition = targetFramePosition
         rtLoadGeneration &+= 1
-        rtPending.store((rtLoadGeneration << 3) | (index + 1), ordering: .releasing)
+        let clampedIndex = max(0, min(5, index))
+        rtPending.store((rtLoadGeneration << 3) | (clampedIndex + 1), ordering: .releasing)
     }
 
     /// SYNT_18 R15-1: main-thread follow-up for a render-side `loadBuiltinRT`. Takes over the
@@ -1374,7 +1431,8 @@ public final class WavetableOscillator {
         if frameOffset == 0 {
             (frameIndex1, frameIndex2, frameFrac) = frameSplit(framePosition, frameCount)
         } else {
-            let rawPos = framePosition + (frameOffset.isFinite ? frameOffset : 0)
+            let basePos = framePosition.isFinite ? framePosition : 0
+            let rawPos = basePos + (frameOffset.isFinite ? frameOffset : 0)
             let effPos = max(Float(0), min(Float(1), rawPos))
             let framePos = effPos * Float(max(0, frameCount - 1))
             let i1 = max(0, min(frameCount - 1, Int(framePos)))
@@ -1436,19 +1494,23 @@ public final class WavetableOscillator {
 
     @inline(__always)
     private func sampleFromRaw(_ table: UnsafePointer<Float>, count tableSize: Int, phase: Double) -> Float {
-        guard tableSize > 0 else { return 0.0 }
+        guard tableSize > 0, phase.isFinite else { return 0.0 }
 
         var normalizedPhase = phase * (1.0 / (2.0 * Double.pi))
         normalizedPhase -= floor(normalizedPhase)
+        if !normalizedPhase.isFinite || normalizedPhase < 0 || normalizedPhase >= 1.0 {
+            normalizedPhase = 0
+        }
 
         let pos = normalizedPhase * Double(tableSize)
-        let i0 = Int(pos)
+        let i0 = min(tableSize - 1, max(0, Int(pos)))
         let frac = Float(pos - Double(i0))
 
         // Short tables: linear. Power-of-two frames: Hermite + cheap wrap.
         if tableSize < 4 {
             let i1 = (i0 + 1) % tableSize
-            return table[i0] + (table[i1] - table[i0]) * frac
+            let y = table[i0] + (table[i1] - table[i0]) * frac
+            return y.isFinite ? y : 0
         }
 
         let y: Float

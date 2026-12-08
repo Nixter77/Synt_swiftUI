@@ -15,6 +15,8 @@ public final class LiveModulationSnapshot: @unchecked Sendable {
     private let bits: UnsafeMutablePointer<Atomic<UInt32>>
 
     public init() {
+        precondition(ModDestination.allCases.count <= Self.slotCount,
+                     "LiveModulationSnapshot.slotCount must cover every ModDestination")
         bits = .allocate(capacity: Self.slotCount)
         for i in 0..<Self.slotCount {
             (bits + i).initialize(to: Atomic<UInt32>(0))

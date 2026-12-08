@@ -154,9 +154,9 @@ struct Theme: Identifiable, Equatable {
         case .baseline:
             return .system(size: size, weight: weight, design: .rounded)
         case .studio:
-            return Self.custom(["Helvetica Neue", "Inter"], size: size, weight: weight, fallbackDesign: .default)
+            return Self.cachedCustom(FontNameCache.studioCaption, size: size, weight: weight, fallbackDesign: .default)
         case .retro:
-            return Self.custom(["Avenir Next", "Futura"], size: size, weight: weight, fallbackDesign: .default)
+            return Self.cachedCustom(FontNameCache.retroCaption, size: size, weight: weight, fallbackDesign: .default)
         }
     }
 
@@ -165,9 +165,9 @@ struct Theme: Identifiable, Equatable {
         case .baseline:
             return .system(size: size, weight: weight, design: .monospaced)
         case .studio:
-            return Self.custom(["JetBrains Mono", "SF Mono"], size: size, weight: weight, fallbackDesign: .monospaced)
+            return Self.cachedCustom(FontNameCache.studioMono, size: size, weight: weight, fallbackDesign: .monospaced)
         case .retro:
-            return Self.custom(["Courier", "Courier New"], size: size, weight: weight, fallbackDesign: .monospaced)
+            return Self.cachedCustom(FontNameCache.retroMono, size: size, weight: weight, fallbackDesign: .monospaced)
         }
     }
 
@@ -188,31 +188,31 @@ struct Theme: Identifiable, Equatable {
         case (.baseline, .value(let size)):
             return .system(size: size, weight: .regular, design: .monospaced)
         case (.studio, .title):
-            return custom(["Helvetica Neue", "Inter"], size: 28, weight: .heavy, fallbackDesign: .default)
+            return cachedCustom(FontNameCache.studioCaption, size: 28, weight: .heavy, fallbackDesign: .default)
         case (.studio, .header):
-            return custom(["Helvetica Neue", "Inter"], size: 13, weight: .bold, fallbackDesign: .default)
+            return cachedCustom(FontNameCache.studioCaption, size: 13, weight: .bold, fallbackDesign: .default)
         case (.studio, .label):
-            return custom(["Helvetica Neue", "Inter"], size: 10, weight: .medium, fallbackDesign: .default)
+            return cachedCustom(FontNameCache.studioCaption, size: 10, weight: .medium, fallbackDesign: .default)
         case (.studio, .value(let size)):
-            return custom(["JetBrains Mono", "SF Mono"], size: size, weight: .regular, fallbackDesign: .monospaced)
+            return cachedCustom(FontNameCache.studioMono, size: size, weight: .regular, fallbackDesign: .monospaced)
         case (.retro, .title):
-            return custom(["Cooper Black", "Georgia"], size: 28, weight: .black, fallbackDesign: .serif)
+            return cachedCustom(FontNameCache.retroTitle, size: 28, weight: .black, fallbackDesign: .serif)
         case (.retro, .header):
-            return custom(["Avenir Next", "Futura"], size: 13, weight: .bold, fallbackDesign: .default)
+            return cachedCustom(FontNameCache.retroCaption, size: 13, weight: .bold, fallbackDesign: .default)
         case (.retro, .label):
-            return custom(["Avenir Next", "Futura"], size: 10, weight: .medium, fallbackDesign: .default)
+            return cachedCustom(FontNameCache.retroCaption, size: 10, weight: .medium, fallbackDesign: .default)
         case (.retro, .value(let size)):
-            return custom(["Courier", "Courier New"], size: size, weight: .regular, fallbackDesign: .monospaced)
+            return cachedCustom(FontNameCache.retroMono, size: size, weight: .regular, fallbackDesign: .monospaced)
         }
     }
 
-    private static func custom(
-        _ names: [String],
+    private static func cachedCustom(
+        _ resolvedName: String?,
         size: CGFloat,
         weight: Font.Weight,
         fallbackDesign: Font.Design
     ) -> Font {
-        if let name = FontNameCache.shared.firstInstalled(names) {
+        if let name = resolvedName {
             return Font.custom(name, size: size).weight(weight)
         }
         return .system(size: size, weight: weight, design: fallbackDesign)
@@ -223,6 +223,11 @@ struct Theme: Identifiable, Equatable {
 /// `NSFont(name:)` is a font-server lookup; body runs it dozens of times a frame.
 final class FontNameCache: @unchecked Sendable {
     static let shared = FontNameCache()
+    static let studioCaption = FontNameCache.shared.firstInstalled(["Helvetica Neue", "Inter"])
+    static let studioMono = FontNameCache.shared.firstInstalled(["JetBrains Mono", "SF Mono"])
+    static let retroTitle = FontNameCache.shared.firstInstalled(["Cooper Black", "Georgia"])
+    static let retroCaption = FontNameCache.shared.firstInstalled(["Avenir Next", "Futura"])
+    static let retroMono = FontNameCache.shared.firstInstalled(["Courier", "Courier New"])
     private let lock = NSLock()
     private var resolved: [[String]: String?] = [:]
     private(set) var lookups = 0
@@ -240,6 +245,15 @@ final class FontNameCache: @unchecked Sendable {
 
 /// Derived tokens. Kept computed so the 49-color table stays as specified.
 extension Theme {
+    /// High-contrast foreground color when drawn on top of a filled accent chip or segment.
+    func onAccent(brightBaseline: Bool = false) -> Color {
+        switch id {
+        case .studio: return bg
+        case .retro: return card
+        case .baseline: return brightBaseline ? text : .white
+        }
+    }
+
     /// Bevel highlight on keys: white on Baseline, the skin's own key tone elsewhere.
     var keyHighlight: Color {
         switch id {
@@ -267,9 +281,18 @@ private struct ThemeEnvironmentKey: EnvironmentKey {
     static let defaultValue = Theme.baseline
 }
 
+private struct PatchHistoryKey: EnvironmentKey {
+    static let defaultValue: PatchHistoryManager? = nil
+}
+
 extension EnvironmentValues {
     var theme: Theme {
         get { self[ThemeEnvironmentKey.self] }
         set { self[ThemeEnvironmentKey.self] = newValue }
+    }
+
+    var patchHistory: PatchHistoryManager? {
+        get { self[PatchHistoryKey.self] }
+        set { self[PatchHistoryKey.self] = newValue }
     }
 }

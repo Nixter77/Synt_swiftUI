@@ -19,7 +19,9 @@ public final class DSPRotary {
     }()
 
     private static let bufferSize = 4096
+    private static let bufferMask = 4095
 
+    // Separate crossover-split horn (high) and drum (low) Doppler delay lines
     private let bufferL: UnsafeMutablePointer<Float>
     private let bufferR: UnsafeMutablePointer<Float>
     private var writeIndex = 0
@@ -30,6 +32,7 @@ public final class DSPRotary {
     private var drumPhase: Float = 0.2
     private var hornHz: Float = 0
     private var drumHz: Float = 0
+    private var speedsPrimed: Bool = false
 
     public init(sampleRate: Double = 44_100) {
         // Eagerly evaluate static sine table on init so render thread never creates it.
@@ -67,12 +70,14 @@ public final class DSPRotary {
         drumPhase = 0.2
         hornHz = 0
         drumHz = 0
+        speedsPrimed = false
     }
 
     /// Place the rotors on their targets. Call from preset load/switch, not per sample.
     public func snapSpeeds(hornSlow: Float, hornFast: Float, drumSlow: Float, drumFast: Float, fast: Bool) {
         hornHz = fast ? hornFast : hornSlow
         drumHz = fast ? drumFast : drumSlow
+        speedsPrimed = true
     }
 
     public func process(
@@ -93,12 +98,19 @@ public final class DSPRotary {
         let sr = sampleRate
         if sr < 2 { return (inputL, inputR) }
 
-        let hornTarget = fast ? hornFast : hornSlow
-        let drumTarget = fast ? drumFast : drumSlow
-        let step = max(0, accelHz) / sr
-        hornHz = Self.slew(hornHz, hornTarget, step)
-        drumHz = Self.slew(drumHz, drumTarget, step)
+        let hornTarget = (fast ? hornFast : hornSlow).isFinite ? max(0, min(20, fast ? hornFast : hornSlow)) : 0.7
+        let drumTarget = (fast ? drumFast : drumSlow).isFinite ? max(0, min(20, fast ? drumFast : drumSlow)) : 0.55
+        if !speedsPrimed {
+            hornHz = hornTarget
+            drumHz = drumTarget
+            speedsPrimed = true
+        } else {
+            let step = (accelHz.isFinite ? max(0, accelHz) : 2.0) / sr
+            hornHz = Self.slew(hornHz, hornTarget, step)
+            drumHz = Self.slew(drumHz, drumTarget, step)
+        }
 
+        // Crossover split (~800 Hz): bufferL carries horn (high band), bufferR carries drum (low band).
         let mono = flush(0.5 * (inputL + inputR))
         low = flush(low + lpCoeff * (mono - low))
         let high = flush(mono - low)
@@ -106,32 +118,39 @@ public final class DSPRotary {
         hornPhase = Self.wrap(hornPhase + hornHz / sr)
         drumPhase = Self.wrap(drumPhase + drumHz / sr)
 
-        bufferL[writeIndex] = inputL
-        bufferR[writeIndex] = inputR
+        bufferL[writeIndex] = high
+        bufferR[writeIndex] = low
 
-        let base = sr * 0.002
-        let hornDelay = base + sr * 0.0011 * Self.sineSample(hornPhase)
-        let drumDelay = base + sr * 0.00055 * Self.sineSample(drumPhase)
-        let hornL = read(from: bufferL, delay: hornDelay)
-        let hornR = read(from: bufferR, delay: hornDelay)
-        let drumL = read(from: bufferL, delay: drumDelay)
-        let drumR = read(from: bufferR, delay: drumDelay)
+        // Physical Leslie Doppler: opposite L/R microphone pickups; closest point = shortest delay & loudest gain.
+        let hornPhaseR = Self.wrap(hornPhase + 0.37)
+        let drumPhaseR = Self.wrap(drumPhase + 0.61)
+        let sinHornL = Self.sineSample(hornPhase)
+        let sinHornR = Self.sineSample(hornPhaseR)
+        let sinDrumL = Self.sineSample(drumPhase)
+        let sinDrumR = Self.sineSample(drumPhaseR)
 
-        let hornGainL = 0.55 + 0.45 * Self.sineSample(hornPhase)
-        let hornGainR = 0.55 + 0.45 * Self.sineSample(Self.wrap(hornPhase + 0.37))
-        let drumGainL = 0.70 + 0.30 * Self.sineSample(drumPhase)
-        let drumGainR = 0.70 + 0.30 * Self.sineSample(Self.wrap(drumPhase + 0.61))
+        let base = sr * 0.0022
+        let hornDelayL = base - sr * 0.0011 * sinHornL
+        let hornDelayR = base - sr * 0.0011 * sinHornR
+        let drumDelayL = base - sr * 0.00055 * sinDrumL
+        let drumDelayR = base - sr * 0.00055 * sinDrumR
 
-        var wetL = flush(high * hornGainL + low * drumGainL)
-        var wetR = flush(high * hornGainR + low * drumGainR)
-        // A touch of the delayed rotor keeps the sides from collapsing to one gain curve.
-        wetL = flush(wetL * 0.85 + hornL * hornGainL * 0.15 + drumL * drumGainL * 0.15)
-        wetR = flush(wetR * 0.85 + hornR * hornGainR * 0.15 + drumR * drumGainR * 0.15)
+        let hornL = readHermite(from: bufferL, delay: hornDelayL)
+        let hornR = readHermite(from: bufferL, delay: hornDelayR)
+        let drumL = readHermite(from: bufferR, delay: drumDelayL)
+        let drumR = readHermite(from: bufferR, delay: drumDelayR)
+
+        let hornGainL = 0.62 + 0.38 * sinHornL
+        let hornGainR = 0.62 + 0.38 * sinHornR
+        let drumGainL = 0.74 + 0.26 * sinDrumL
+        let drumGainR = 0.74 + 0.26 * sinDrumR
+
+        var wetL = flush(hornL * hornGainL + drumL * drumGainL)
+        var wetR = flush(hornR * hornGainR + drumR * drumGainR)
         wetL = shape(wetL, drive: drive)
         wetR = shape(wetR, drive: drive)
 
-        writeIndex += 1
-        if writeIndex >= Self.bufferSize { writeIndex = 0 }
+        writeIndex = (writeIndex &+ 1) & Self.bufferMask
 
         let dry = 1 - wetMix
         return (
@@ -140,16 +159,26 @@ public final class DSPRotary {
         )
     }
 
-    private func read(from buffer: UnsafeMutablePointer<Float>, delay: Float) -> Float {
-        let clamped = min(max(delay, 1), Float(Self.bufferSize - 2))
+    @inline(__always)
+    private func readHermite(from buffer: UnsafeMutablePointer<Float>, delay: Float) -> Float {
+        guard delay.isFinite else { return 0 }
+        let clamped = min(max(delay, 2.0), Float(Self.bufferSize - 4))
         let pos = Float(writeIndex) - clamped
-        var base = pos
-        if base < 0 { base += Float(Self.bufferSize) }
-        let i0 = Int(base) % Self.bufferSize
-        let frac = base - Float(Int(base))
-        let i1 = (i0 + 1) % Self.bufferSize
-        let a = buffer[i0]
-        return flush(a + (buffer[i1] - a) * frac)
+        let floored = floor(pos)
+        let frac = pos - floored
+        let i0 = Int(floored) & Self.bufferMask
+        let im1 = (i0 &- 1) & Self.bufferMask
+        let i1 = (i0 &+ 1) & Self.bufferMask
+        let i2 = (i0 &+ 2) & Self.bufferMask
+        let ym1 = buffer[im1]
+        let y0 = buffer[i0]
+        let y1 = buffer[i1]
+        let y2 = buffer[i2]
+        let c0 = y0
+        let c1 = 0.5 * (y1 - ym1)
+        let c2 = ym1 - 2.5 * y0 + 2.0 * y1 - 0.5 * y2
+        let c3 = 0.5 * (y2 - ym1) + 1.5 * (y0 - y1)
+        return flush(((c3 * frac + c2) * frac + c1) * frac + c0)
     }
 
     private func shape(_ x: Float, drive: Float) -> Float {
@@ -175,9 +204,9 @@ public final class DSPRotary {
     }
 
     private static func wrap(_ phase: Float) -> Float {
-        var p = phase
-        if p >= 1 { p -= Float(Int(p)) }
-        if p < 0 { p = 0 }
+        guard phase.isFinite else { return 0 }
+        var p = phase - floor(phase)
+        if !p.isFinite || p < 0 || p >= 1 { p = 0 }
         return p
     }
 

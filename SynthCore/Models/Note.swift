@@ -67,6 +67,10 @@ public struct ActiveNote {
     public var microFadeRemaining: Int = 0
     public var microFadeGain: Float = 1
     public var microFadeStep: Float = 0
+    /// Last stereo sample this voice added to the mix (post amp/pan). A hard steal
+    /// hands it to the engine's steal de-click so the mix does not step to zero.
+    public var lastOutL: Float = 0
+    public var lastOutR: Float = 0
     public var phase: Double = 0.0
     public var phase2: Double = 0.0
     public var subPhase: Double = 0.0
@@ -91,7 +95,25 @@ public struct ActiveNote {
     public var fastRelease: Bool = false
     /// Musical note-off order. Higher is newer. Fast fades do not become "fresh tails".
     public var releaseSerial: Int = 0
-    public var pan: Float = 0.0
+    /// Monotonic trigger serial so voice stealing takes the oldest held voice instead of a brand-new note.
+    public var triggerSerial: UInt64 = 0
+    /// Cached `.rate` portamento coefficient so `exp()` does not run per voice per sample.
+    public var rateGlideCoeff: Double = 0.0
+    public var rateGlidePortamento: Float = -1.0
+    public var rateGlideSampleRate: Double = -1.0
+    public var rateGlideInterval: Float = -1.0
+    public var pan: Float = 0.0 {
+        didSet {
+            let angle = (max(-1.0, min(1.0, pan)) + 1.0) * Float.pi / 4.0
+            panGainL = cos(angle)
+            panGainR = sin(angle)
+        }
+    }
+    public var panGainL: Float = cos(Float.pi / 4.0)
+    public var panGainR: Float = sin(Float.pi / 4.0)
+    public var cachedVoiceCutoff: Float = 5000.0
+    public var syncBlebPending: Float = 0.0
+    public var syncSuppressStartBLEP: Bool = false
     /// Alias for pan (Phase V2.3)
     public var voicePan: Float {
         get { pan }
@@ -104,6 +126,8 @@ public struct ActiveNote {
     public var driftCutoffMul: Float = 1.0
     /// `1/U` for this note's unison stack. Independent MIDI notes stay at 1.
     public var unisonScale: Float = 1.0
+    /// Smooth ramp target for `unisonScale` during unison collapse (avoids +5 dB step click).
+    public var unisonScaleTarget: Float = 1.0
     /// Per-voice filter memory. Coeffs are shared; this state is not.
     public var filter = BiquadMemory()
     public var ladder = LadderFilter()
@@ -139,9 +163,13 @@ public struct ActiveNote {
             pinkState0 = 0.99765 * pinkState0 + white * 0.0990460
             pinkState1 = 0.96300 * pinkState1 + white * 0.2965164
             pinkState2 = 0.57000 * pinkState2 + white * 1.0526913
+            if abs(pinkState0) < 1.0e-30 { pinkState0 = 0 }
+            if abs(pinkState1) < 1.0e-30 { pinkState1 = 0 }
+            if abs(pinkState2) < 1.0e-30 { pinkState2 = 0 }
             return (pinkState0 + pinkState1 + pinkState2 + white * 0.1848) * 0.5
         case .brown:
             brownState = 0.95 * brownState + white * 0.1
+            if abs(brownState) < 1.0e-30 { brownState = 0 }
             return brownState * 2.5
         }
     }
@@ -230,8 +258,14 @@ public struct ActiveNote {
         self.isReleasing = false
         self.fastRelease = false
         self.releaseSerial = 0
+        self.triggerSerial = 0
+        self.rateGlideCoeff = 0.0
+        self.rateGlidePortamento = -1.0
+        self.rateGlideSampleRate = -1.0
+        self.rateGlideInterval = -1.0
         self.pan = pan
         self.unisonScale = unisonScale
+        self.unisonScaleTarget = unisonScale
         self.driftState = 0.0
         self.driftPhase = Float((midiNote * 31 + partial * 79) % 628) / 100.0
         self.driftMul = 1.0
@@ -244,6 +278,9 @@ public struct ActiveNote {
         self.ladder.reset()
         self.filterFeedbackState = 0
         self.filterControlTick = 0
+        self.cachedVoiceCutoff = 5000.0
+        self.syncBlebPending = 0.0
+        self.syncSuppressStartBLEP = false
         self.polyAftertouch = 0.0
         self.midiChannel = 0
         self.mpePitchBend = 0
@@ -324,8 +361,14 @@ public struct ActiveNote {
         mpePitchBendMultiplier = 1.0
         mpePressure = 0
         mpeTimbre = 0
+        self.pan = 0.0
+        self.cachedVoiceCutoff = 5000.0
+        self.syncBlebPending = 0.0
+        self.syncSuppressStartBLEP = false
         filter.reset()
         ladder.reset()
+        lastOutL = 0
+        lastOutR = 0
     }
 }
 

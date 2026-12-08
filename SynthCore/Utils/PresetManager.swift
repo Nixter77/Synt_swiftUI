@@ -5,66 +5,106 @@
 //  Manages saving and loading user presets using UserDefaults
 //
 
+import Combine
 import Foundation
 import SwiftUI
 
-public class PresetManager: ObservableObject {
+public class PresetManager: ObservableObject, @unchecked Sendable {
     public static let shared = PresetManager()
     public static let appGroupID = "group.com.nixter.synt"
+
+    public let objectWillChange = ObservableObjectPublisher()
 
     public var defaults: UserDefaults {
         UserDefaults(suiteName: Self.appGroupID) ?? .standard
     }
     
     private let userPresetsKey = "userPresets"
-    
-    @Published public var userPresets: [SynthPreset] = []
+    private let lock = NSLock()
+    private var _userPresets: [SynthPreset] = []
+
+    public var userPresets: [SynthPreset] {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _userPresets
+        }
+        set {
+            lock.lock()
+            _userPresets = newValue
+            lock.unlock()
+            notifyChangeOnMain()
+        }
+    }
     
     private init() {
-        loadPresets()
+        _userPresets = loadFromDefaultsLocked()
     }
-    
-    // MARK: - Load Presets
-    
-    public func loadPresets() {
-        guard let data = defaults.data(forKey: userPresetsKey) else {
-            userPresets = []
-            return
+
+    private func notifyChangeOnMain() {
+        PluginMainThread.perform { [weak self] in
+            self?.objectWillChange.send()
         }
-        
+    }
+
+    private func loadFromDefaultsLocked() -> [SynthPreset] {
+        guard let data = defaults.data(forKey: userPresetsKey) else {
+            return []
+        }
         do {
             let decoder = JSONDecoder()
-            userPresets = try decoder.decode([SynthPreset].self, from: data)
+            return try decoder.decode([SynthPreset].self, from: data).map { $0.sanitized() }
         } catch {
             print("Error loading presets: \(error)")
-            userPresets = []
+            return []
         }
     }
-    
-    // MARK: - Save Presets
-    
-    public func savePresets() {
+
+    private func savePresetsLocked() {
         do {
             let encoder = JSONEncoder()
-            let data = try encoder.encode(userPresets)
+            let data = try encoder.encode(_userPresets)
             defaults.set(data, forKey: userPresetsKey)
         } catch {
             print("Error saving presets: \(error)")
         }
     }
     
+    // MARK: - Load Presets
+    
+    public func loadPresets() {
+        lock.lock()
+        _userPresets = loadFromDefaultsLocked()
+        lock.unlock()
+        notifyChangeOnMain()
+    }
+    
+    // MARK: - Save Presets
+    
+    public func savePresets() {
+        lock.lock()
+        savePresetsLocked()
+        lock.unlock()
+    }
+    
     public func saveUserPreset(_ preset: SynthPreset) {
-        if let idx = userPresets.firstIndex(where: { $0.name == preset.name }) {
-            userPresets[idx] = preset
+        lock.lock()
+        if let idx = _userPresets.firstIndex(where: { $0.name == preset.name }) {
+            _userPresets[idx] = preset
         } else {
-            userPresets.append(preset)
+            _userPresets.append(preset)
         }
-        savePresets()
+        savePresetsLocked()
+        lock.unlock()
+        notifyChangeOnMain()
     }
 
     public func deleteUserPreset(name: String) {
-        userPresets.removeAll { $0.name == name }
-        savePresets()
+        lock.lock()
+        _userPresets.removeAll { $0.name == name }
+        savePresetsLocked()
+        lock.unlock()
+        notifyChangeOnMain()
     }
     
     // MARK: - CRUD Operations
@@ -72,37 +112,71 @@ public class PresetManager: ObservableObject {
     public func addPreset(_ preset: SynthPreset) {
         var newPreset = preset
         newPreset.id = UUID() // Ensure unique ID
-        userPresets.append(newPreset)
-        savePresets()
+        lock.lock()
+        _userPresets.append(newPreset)
+        savePresetsLocked()
+        lock.unlock()
+        notifyChangeOnMain()
     }
     
     public func updatePreset(_ preset: SynthPreset) {
-        if let index = userPresets.firstIndex(where: { $0.id == preset.id }) {
-            userPresets[index] = preset
-            savePresets()
+        lock.lock()
+        let updated: Bool
+        if let index = _userPresets.firstIndex(where: { $0.id == preset.id }) {
+            _userPresets[index] = preset
+            savePresetsLocked()
+            updated = true
+        } else {
+            updated = false
+        }
+        lock.unlock()
+        if updated {
+            notifyChangeOnMain()
         }
     }
     
     public func deletePreset(_ preset: SynthPreset) {
-        userPresets.removeAll { $0.id == preset.id }
-        savePresets()
+        lock.lock()
+        _userPresets.removeAll { $0.id == preset.id }
+        savePresetsLocked()
+        lock.unlock()
+        notifyChangeOnMain()
     }
     
     public func deletePreset(at indexSet: IndexSet) {
-        userPresets.remove(atOffsets: indexSet)
-        savePresets()
+        lock.lock()
+        let valid = IndexSet(indexSet.filter { $0 >= 0 && $0 < _userPresets.count })
+        if !valid.isEmpty {
+            _userPresets.remove(atOffsets: valid)
+            savePresetsLocked()
+        }
+        lock.unlock()
+        if !valid.isEmpty {
+            notifyChangeOnMain()
+        }
     }
     
     public func renamePreset(_ preset: SynthPreset, newName: String) {
-        if let index = userPresets.firstIndex(where: { $0.id == preset.id }) {
-            userPresets[index].name = newName
-            savePresets()
+        lock.lock()
+        let renamed: Bool
+        if let index = _userPresets.firstIndex(where: { $0.id == preset.id }) {
+            _userPresets[index].name = newName
+            savePresetsLocked()
+            renamed = true
+        } else {
+            renamed = false
+        }
+        lock.unlock()
+        if renamed {
+            notifyChangeOnMain()
         }
     }
     
     /// Check if preset name already exists in user presets
     public func nameExists(_ name: String) -> Bool {
-        return userPresets.contains { $0.name == name }
+        lock.lock()
+        defer { lock.unlock() }
+        return _userPresets.contains { $0.name == name }
     }
     
     // MARK: - File session and .synthpreset
@@ -127,11 +201,33 @@ public class PresetManager: ObservableObject {
         return dir.appendingPathComponent(sessionFileName)
     }
 
+    /// Reads at most `maxBytes` from a regular file, rejecting special files / oversized blobs before allocating.
+    static func readBoundedFile(at url: URL, maxBytes: Int) throws -> Data {
+        if let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]) {
+            if values.isRegularFile == false {
+                throw PresetImportError.unreadable
+            }
+            if let size = values.fileSize, size > maxBytes {
+                throw PresetImportError.tooLarge(size)
+            }
+        }
+        guard let handle = try? FileHandle(forReadingFrom: url) else {
+            throw PresetImportError.unreadable
+        }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: maxBytes + 1) else {
+            throw PresetImportError.unreadable
+        }
+        if data.count > maxBytes {
+            throw PresetImportError.tooLarge(data.count)
+        }
+        return data
+    }
+
     /// Off the audio thread. Corrupt or missing files return nil so the caller keeps Init.
     public static func loadLastSession(from url: URL? = nil) -> SynthPreset? {
         let file = url ?? lastSessionURL()
-        guard let data = try? Data(contentsOf: file),
-              data.count <= SynthPreset.maxImportBytes else { return nil }
+        guard let data = try? readBoundedFile(at: file, maxBytes: SynthPreset.maxImportBytes) else { return nil }
         return (try? JSONDecoder().decode(SynthPreset.self, from: data))?.sanitized()
     }
 
@@ -148,14 +244,14 @@ public class PresetManager: ObservableObject {
 
     /// Untrusted file: size cap, decode, clamp, and a fresh id (no clash with a library preset).
     public static func importPreset(from url: URL) throws -> SynthPreset {
-        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        if size > SynthPreset.maxImportBytes { throw PresetImportError.tooLarge(size) }
-        guard let data = try? Data(contentsOf: url) else { throw PresetImportError.unreadable }
-        if data.count > SynthPreset.maxImportBytes { throw PresetImportError.tooLarge(data.count) }
+        let data = try readBoundedFile(at: url, maxBytes: SynthPreset.maxImportBytes)
         return try decodeImported(data)
     }
 
     public static func decodeImported(_ data: Data) throws -> SynthPreset {
+        if data.count > SynthPreset.maxImportBytes {
+            throw PresetImportError.tooLarge(data.count)
+        }
         let decoded: SynthPreset
         do {
             decoded = try JSONDecoder().decode(SynthPreset.self, from: data)
@@ -169,10 +265,12 @@ public class PresetManager: ObservableObject {
 
     /// Generate unique name for preset
     public func generateUniqueName(baseName: String) -> String {
+        lock.lock()
+        defer { lock.unlock() }
         var name = baseName
         var counter = 1
         
-        while nameExists(name) {
+        while _userPresets.contains(where: { $0.name == name }) {
             name = "\(baseName) \(counter)"
             counter += 1
         }

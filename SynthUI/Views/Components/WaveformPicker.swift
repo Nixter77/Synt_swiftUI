@@ -102,11 +102,15 @@ struct WaveformShape: Shape {
             path.addLine(to: CGPoint(x: rect.width, y: rect.midY))
             
         case .noise:
-             path.move(to: CGPoint(x: 0, y: rect.midY))
-             for x in stride(from: 0, through: rect.width, by: 2) {
-                 let randomY = rect.midY + CGFloat.random(in: -rect.height/2...rect.height/2)
-                 path.addLine(to: CGPoint(x: x, y: randomY))
-             }
+            // Deterministic pseudo-random polyline so the icon never jitters on redraw.
+            let samples: [CGFloat] = [0.0, 0.72, -0.58, 0.92, -0.30, 0.45, -0.88, 0.65, -0.15, 0.80, -0.70, 0.35, 0.0]
+            let step = rect.width / CGFloat(max(1, samples.count - 1))
+            path.move(to: CGPoint(x: 0, y: rect.midY))
+            for i in 1..<samples.count {
+                let x = CGFloat(i) * step
+                let y = rect.midY - samples[i] * (rect.height * 0.48)
+                path.addLine(to: CGPoint(x: x, y: y))
+            }
 
         case .wavetable:
             // Stylized multi-frame morph: sine → richer partials

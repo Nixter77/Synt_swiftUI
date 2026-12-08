@@ -52,7 +52,7 @@ public final class PatchHistoryManager: ObservableObject {
     private var currentPresetProvider: (() -> SynthPreset)?
 
     public init(maxSteps: Int = defaultMaxSteps) {
-        self.maxSteps = max(50, maxSteps)
+        self.maxSteps = min(500, max(50, maxSteps))
     }
 
     public func registerPresetProvider(_ provider: @escaping () -> SynthPreset) {
@@ -94,6 +94,7 @@ public final class PatchHistoryManager: ObservableObject {
     // MARK: - Recording Changes
 
     public func recordChange(from before: SynthPreset, to after: SynthPreset) {
+        guard !isDragging else { return }
         guard before != after else { return }
 
         if activeSlot == .a {
@@ -224,8 +225,13 @@ public final class PatchHistoryManager: ObservableObject {
     public func undo(in slot: Slot) -> SynthPreset? {
         if slot == .a {
             guard let before = undoStackA.popLast() else { return nil }
-            if let current = presetA {
+            let current = presetA ?? before
+            if presetA != nil {
                 redoStackA.append(current)
+            }
+            if let idx = undoActions.lastIndex(where: { if case .edit(let s, _, _) = $0 { return s == .a } else { return false } }) {
+                let removed = undoActions.remove(at: idx)
+                redoActions.append(removed)
             }
             presetA = before
             activeSlot = .a
@@ -233,8 +239,13 @@ public final class PatchHistoryManager: ObservableObject {
             return before
         } else {
             guard let before = undoStackB.popLast() else { return nil }
-            if let current = presetB {
+            let current = presetB ?? before
+            if presetB != nil {
                 redoStackB.append(current)
+            }
+            if let idx = undoActions.lastIndex(where: { if case .edit(let s, _, _) = $0 { return s == .b } else { return false } }) {
+                let removed = undoActions.remove(at: idx)
+                redoActions.append(removed)
             }
             presetB = before
             activeSlot = .b
@@ -249,6 +260,10 @@ public final class PatchHistoryManager: ObservableObject {
             if let current = presetA {
                 undoStackA.append(current)
             }
+            if let idx = redoActions.lastIndex(where: { if case .edit(let s, _, _) = $0 { return s == .a } else { return false } }) {
+                let restored = redoActions.remove(at: idx)
+                undoActions.append(restored)
+            }
             presetA = next
             activeSlot = .a
             updateFlags()
@@ -257,6 +272,10 @@ public final class PatchHistoryManager: ObservableObject {
             guard let next = redoStackB.popLast() else { return nil }
             if let current = presetB {
                 undoStackB.append(current)
+            }
+            if let idx = redoActions.lastIndex(where: { if case .edit(let s, _, _) = $0 { return s == .b } else { return false } }) {
+                let restored = redoActions.remove(at: idx)
+                undoActions.append(restored)
             }
             presetB = next
             activeSlot = .b

@@ -99,6 +99,137 @@ public struct Oscillator {
         // Single gain stage for all waveforms (including wavetable).
         return sample * volume
     }
+
+    /// Band-limited 2-point PolyBLEP hard-sync generator for OSC 2 slaved to OSC 1 wraps.
+    /// Applies any causal post-step residual queued from the previous master reset, suppresses
+    /// natural wrap BLEPs pre-empted by master reset, and queues next-sample post-step BLEP.
+    @inline(__always)
+    public func generateSyncedSample(
+        phase2: Double,
+        phaseInc2: Double,
+        masterPhase1: Double,
+        masterInc1: Double,
+        noiseValue: Float = 0.0,
+        pulseWidthOverride: Float? = nil,
+        pullWavetable: Bool = true,
+        frameOffset: Float = 0,
+        syncBlebPending: inout Float,
+        syncSuppressStartBLEP: inout Bool
+    ) -> Float {
+        guard waveform == .sawtooth || waveform == .square || waveform == .triangle || waveform == .sine else {
+            syncBlebPending = 0
+            syncSuppressStartBLEP = false
+            return generateSample(
+                phase: phase2,
+                phaseIncrement: phaseInc2,
+                noiseValue: noiseValue,
+                pulseWidthOverride: pulseWidthOverride,
+                pullWavetable: pullWavetable,
+                frameOffset: frameOffset
+            )
+        }
+
+        let twoPi = AudioMath.twoPi
+        let t1 = masterPhase1 / twoPi
+        let dt1 = masterInc1 / twoPi
+        let t2 = phase2 / twoPi
+        let dt2 = phaseInc2 / twoPi
+        let pw = Double(max(0.05, min(0.95, pulseWidthOverride ?? pulseWidth)))
+
+        let suppressStart = syncSuppressStartBLEP
+        let pendingBleb = syncBlebPending
+        syncSuppressStartBLEP = false
+        syncBlebPending = 0
+
+        let nextPhase1 = masterPhase1 + masterInc1
+        let masterResets = masterInc1 > 0 && masterInc1 < twoPi && nextPhase1 >= twoPi
+        var dAfterReset: Double = 0
+        var masterResetStepBeforeEndWrap = false
+        var slaveValueBeforeReset: Double = 0
+        var naturalWrapPostBleb: Float = 0
+
+        if masterResets {
+            dAfterReset = max(0.0, min(1.0, (nextPhase1 - twoPi) / masterInc1))
+            let raw2AtReset = t2 + (1.0 - dAfterReset) * dt2
+            if raw2AtReset < 1.0 {
+                masterResetStepBeforeEndWrap = true
+                slaveValueBeforeReset = Self.naiveValue(waveform: waveform, t: raw2AtReset, pw: pw)
+            } else {
+                let wrapped = raw2AtReset - floor(raw2AtReset)
+                slaveValueBeforeReset = Self.naiveValue(waveform: waveform, t: wrapped, pw: pw)
+                let dNat = dt2 > 0 ? max(0.0, min(1.0, (t2 + dt2 - 1.0) / dt2)) : 0.0
+                let oneMinusDNat = 1.0 - dNat
+                let deltaNat: Double = (waveform == .sawtooth) ? -2.0 : (waveform == .square ? 2.0 : 0.0)
+                naturalWrapPostBleb = Float(-0.5 * deltaNat * oneMinusDNat * oneMinusDNat) * volume
+            }
+        }
+
+        var value: Double
+        switch waveform {
+        case .sine:
+            value = sin(phase2)
+        case .sawtooth:
+            value = 2.0 * t2 - 1.0
+            if !suppressStart && t2 < dt2 {
+                value -= Self.polyBLEP(t: t2, dt: dt2)
+            }
+            if !masterResetStepBeforeEndWrap && t2 > 1.0 - dt2 {
+                value -= Self.polyBLEP(t: t2, dt: dt2)
+            }
+        case .square:
+            value = t2 < pw ? 1.0 : -1.0
+            if !suppressStart && t2 < dt2 {
+                value += Self.polyBLEP(t: t2, dt: dt2)
+            }
+            if !masterResetStepBeforeEndWrap && t2 > 1.0 - dt2 {
+                value += Self.polyBLEP(t: t2, dt: dt2)
+            }
+            var phaseShifted = t2 - pw
+            if phaseShifted < 0.0 { phaseShifted += 1.0 }
+            if !(masterResetStepBeforeEndWrap && t2 + (1.0 - dAfterReset) * dt2 < pw) {
+                value -= Self.polyBLEP(t: phaseShifted, dt: dt2)
+            }
+        case .triangle:
+            value = 4.0 * abs(t2 - 0.5) - 1.0
+            if !suppressStart && t2 < dt2 {
+                value += 8.0 * Self.polyBLAMP(t: t2, dt: dt2)
+            }
+            if !masterResetStepBeforeEndWrap && t2 > 1.0 - dt2 {
+                value += 8.0 * Self.polyBLAMP(t: t2, dt: dt2)
+            }
+            var half = t2 - 0.5
+            if half < 0 { half += 1.0 }
+            value -= 8.0 * Self.polyBLAMP(t: half, dt: dt2)
+        case .noise, .wavetable:
+            value = 0
+        }
+
+        var out = Float(value) * volume + pendingBleb
+        if masterResets {
+            let yAfter = Self.naiveValue(waveform: waveform, t: 0.0, pw: pw)
+            let deltaY = yAfter - slaveValueBeforeReset
+            if deltaY != 0 {
+                let oneMinusD = 1.0 - dAfterReset
+                out += Float(0.5 * deltaY * dAfterReset * dAfterReset) * volume
+                syncBlebPending = naturalWrapPostBleb + Float(-0.5 * deltaY * oneMinusD * oneMinusD) * volume
+            } else if naturalWrapPostBleb != 0 {
+                syncBlebPending = naturalWrapPostBleb
+            }
+            syncSuppressStartBLEP = true
+        }
+        return out
+    }
+
+    @inline(__always)
+    private static func naiveValue(waveform: WaveformType, t: Double, pw: Double) -> Double {
+        switch waveform {
+        case .sine: return sin(t * AudioMath.twoPi)
+        case .sawtooth: return 2.0 * t - 1.0
+        case .square: return t < pw ? 1.0 : -1.0
+        case .triangle: return 4.0 * abs(t - 0.5) - 1.0
+        case .noise, .wavetable: return 0.0
+        }
+    }
     
     // PolyBLEP (Polynomial Band-Limited Step) function
     // t: normalized phase [0, 1]

@@ -78,6 +78,7 @@ struct UnisonView: View {
                             Text("\(o) Oct").tag(o)
                         }
                     }
+                    Toggle("Latch (Hold)", isOn: $preset.arpLatch)
                     Divider()
                     Menu("Gate (\(Int((preset.arpGateLength * 100).rounded()))%)") {
                         Button("25% (Staccato)") { preset.arpGateLength = 0.25 }
@@ -174,10 +175,10 @@ struct UnisonView: View {
                         StepperField(value: $preset.unisonVoices, range: 1...7)
                     }
 
-                    KnobView(value: $preset.unisonDetune, range: 0...50, label: "Detune", format: "%.1f")
-                    KnobView(value: $preset.unisonSpread, range: 0...1, label: "Spread")
-                    KnobView(value: $preset.analogDrift, range: 0...1, label: "Drift", format: "%.0f%%")
-                    KnobView(value: $preset.portamento, range: 0...1.0, label: "Glide", format: "%.2fs")
+                    KnobView(value: $preset.unisonDetune, range: 0...50, label: "Detune", format: "%.1f", target: .unisonDetune, defaultValue: 0)
+                    KnobView(value: $preset.unisonSpread, range: 0...1, label: "Spread", target: .unisonSpread, defaultValue: 0)
+                    KnobView(value: $preset.analogDrift, range: 0...1, label: "Drift", format: "%.0f%%", target: .analogDrift, defaultValue: 0)
+                    KnobView(value: $preset.portamento, range: 0...1.0, label: "Glide", format: "%.2fs", target: .portamento, defaultValue: 0)
                 }
 
                 UnisonSpreadVisualizer(
@@ -195,14 +196,17 @@ struct UnisonView: View {
                     StepperField(value: $preset.polyphonyLimit, range: 1...AudioEngine.maxVoices)
                         .accessibilityIdentifier("polyphonyLimit")
                     Spacer(minLength: 4)
-                    Picker("Macro Bank", selection: $macroBank) {
-                        Text("1-2").tag(0)
-                        Text("3-4").tag(1)
-                        Text("5-6").tag(2)
-                        Text("7-8").tag(3)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 130)
+                    ThemeSegmented(
+                        options: [
+                            (value: 0, title: "1-2"),
+                            (value: 1, title: "3-4"),
+                            (value: 2, title: "5-6"),
+                            (value: 3, title: "7-8")
+                        ],
+                        selection: $macroBank,
+                        accent: theme.aFilter
+                    )
+                    .frame(width: 136)
                     .accessibilityIdentifier("macroBankPicker")
                 }
                 switch macroBank {

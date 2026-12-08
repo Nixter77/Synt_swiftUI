@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
 struct StepSequencerView: View {
     @Environment(\.theme) private var theme
     @ObservedObject var sequencer: StepSequencer
-    @ObservedObject var playhead: PlayheadModel
+    let playhead: PlayheadModel
     @Binding var bpm: Float
     @Binding var isPlaying: Bool
     
@@ -48,17 +48,13 @@ struct StepSequencerView: View {
                 .help("Export 16-step pattern to Standard MIDI File (.mid)")
             }
             
-            HStack(spacing: 4) {
-                ForEach(0..<16, id: \.self) { index in
-                    SeqStepButton(step: $sequencer.pattern.steps[index], index: index,
-                        isCurrentStep: playhead.step == index && sequencer.isPlaying)
-                }
-            }
+            SeqStepPadRow(sequencer: sequencer, playhead: playhead)
             
             HStack(spacing: 4) {
                 ForEach(0..<16, id: \.self) { index in
                     SeqNoteCell(step: $sequencer.pattern.steps[index], rootNote: sequencer.rootNote,
                         isEnabled: sequencer.pattern.steps[index].isActive)
+                        .opacity(index < sequencer.pattern.length ? 1.0 : 0.35)
                 }
             }
             
@@ -66,12 +62,14 @@ struct StepSequencerView: View {
                 ForEach(0..<16, id: \.self) { index in
                     SeqVelocityBar(velocity: $sequencer.pattern.steps[index].velocity,
                         isEnabled: sequencer.pattern.steps[index].isActive)
+                        .opacity(index < sequencer.pattern.length ? 1.0 : 0.35)
                 }
             }.frame(height: 40)
 
             HStack(spacing: 4) {
                 ForEach(0..<16, id: \.self) { index in
                     SeqTieButton(step: $sequencer.pattern.steps[index])
+                        .opacity(index < sequencer.pattern.length ? 1.0 : 0.35)
                 }
             }
             
@@ -113,13 +111,18 @@ struct StepSequencerView: View {
         return "\(noteNames[midi % 12])\(octave)"
     }
 
-    private func exportMIDI() {
-        let midiData = MIDIFileBuilder.buildSMF(
+    static func buildExportMIDI(sequencer: StepSequencer, bpm: Float) -> Data {
+        MIDIFileBuilder.buildSMF(
             steps: sequencer.pattern.steps,
             rootNote: sequencer.rootNote,
             bpm: bpm,
-            length: sequencer.pattern.length
+            length: sequencer.pattern.length,
+            swing: sequencer.swing
         )
+    }
+
+    private func exportMIDI() {
+        let midiData = Self.buildExportMIDI(sequencer: sequencer, bpm: bpm)
         #if os(macOS)
         let savePanel = NSSavePanel()
         if let midiType = UTType(filenameExtension: "mid") {
@@ -133,6 +136,28 @@ struct StepSequencerView: View {
             }
         }
         #endif
+    }
+}
+
+// MARK: - Isolated Playhead Pad Row
+
+/// Isolates `@ObservedObject var playhead` to the 16-pad row so 30 Hz step ticks
+/// don't re-evaluate the 48 note/velocity/tie cells or header controls.
+private struct SeqStepPadRow: View {
+    @ObservedObject var sequencer: StepSequencer
+    @ObservedObject var playhead: PlayheadModel
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(0..<16, id: \.self) { index in
+                SeqStepButton(
+                    step: $sequencer.pattern.steps[index],
+                    index: index,
+                    isCurrentStep: playhead.step == index && sequencer.isPlaying
+                )
+                .opacity(index < sequencer.pattern.length ? 1.0 : 0.35)
+            }
+        }
     }
 }
 
@@ -161,7 +186,7 @@ struct SeqStepButton: View {
                     if step.ratchet > 1 {
                         Text("\(step.ratchet)")
                             .font(.system(size: 8, weight: .bold))
-                            .foregroundColor(step.isActive ? .black : theme.accent)
+                            .foregroundColor(step.isActive ? theme.onAccent() : theme.accent)
                             .padding([.bottom, .trailing], 2)
                     }
                 }
@@ -254,7 +279,9 @@ struct SeqKnob: View {
     @Environment(\.theme) private var theme
     @Binding var value: Float
     let range: ClosedRange<Float>
-    @State private var lastY: CGFloat = 0
+    @State private var dragStart: Float?
+    @State private var dragAnchorTranslationY: CGFloat = 0
+    @State private var dragFine = false
 
     var body: some View {
         VStack(spacing: 2) {
@@ -263,14 +290,33 @@ struct SeqKnob: View {
                 let fraction = knobArcFraction(value: value, range: range)
                 KnobChrome(fraction: fraction, angle: -135 + Double(fraction) * 270, diameter: size, indicatorWidth: 2)
                     .shadow(color: theme.knobShadow.color, radius: theme.knobShadow.radius, x: 0, y: theme.knobShadow.y)
+                    .contentShape(Circle())
                     .gesture(
-                        DragGesture()
+                        DragGesture(minimumDistance: 0)
                             .onChanged { gesture in
-                                let delta = Float((lastY - gesture.location.y) / 100)
-                                value = max(range.lowerBound, min(range.upperBound, value + delta * (range.upperBound - range.lowerBound)))
-                                lastY = gesture.location.y
+                                let fine = NSEvent.modifierFlags.contains(.shift)
+                                if dragStart == nil {
+                                    dragStart = value
+                                    dragAnchorTranslationY = 0
+                                    dragFine = fine
+                                } else if fine != dragFine {
+                                    dragStart = value
+                                    dragAnchorTranslationY = gesture.translation.height
+                                    dragFine = fine
+                                }
+                                let start = dragStart ?? value
+                                value = knobDragValue(
+                                    start: start,
+                                    translationY: gesture.translation.height - dragAnchorTranslationY,
+                                    range: range,
+                                    fine: fine
+                                )
                             }
-                            .onEnded { _ in lastY = 0 }
+                            .onEnded { _ in
+                                dragStart = nil
+                                dragAnchorTranslationY = 0
+                                dragFine = false
+                            }
                     )
             }
             .frame(width: 40, height: 40)

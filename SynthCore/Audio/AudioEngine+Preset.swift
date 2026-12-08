@@ -174,6 +174,8 @@ public extension AudioEngine {
             delay.delayTime = snap.delayEffectiveTime
             delay.feedback = max(0, min(1, preset.delayFeedback))
             delay.wetDryMix = AudioMath.appleFXWetPercent(preset.delayMix)
+        } else {
+            delay.wetDryMix = 0.0
         }
 
         let switchedPatch = lastAppliedPresetID != nil
@@ -192,22 +194,36 @@ public extension AudioEngine {
     func publishPresetSet(_ preset: SynthPreset, snapshot: RTPresetSnapshot,
                           midPublishForTesting: (() -> Void)? = nil) {
         presetPublicationLock.withLock { _ in
+            let forceAll = midPublishForTesting != nil
+            let msegChanged = forceAll || lastPublishedMSEG != preset.mseg
+            let mseg2Changed = forceAll || lastPublishedMSEG2 != preset.mseg2
+            let matrixChanged = forceAll || lastPublishedModMatrix != preset.modMatrix
+
             publicationWriterActive.store(true, ordering: .sequentiallyConsistent)
             while publicationRenderPulling.load(ordering: .sequentiallyConsistent) {
                 sched_yield()
             }
-            publishMSEG(preset.mseg)
-            publishMSEG2(preset.mseg2)
+            if msegChanged {
+                publishMSEG(preset.mseg)
+                lastPublishedMSEG = preset.mseg
+            }
+            if mseg2Changed {
+                publishMSEG2(preset.mseg2)
+                lastPublishedMSEG2 = preset.mseg2
+            }
             midPublishForTesting?()
-            rtModMatrix.publish(preset.modMatrix)
+            if matrixChanged {
+                rtModMatrix.publish(preset.modMatrix)
+                lastPublishedModMatrix = preset.modMatrix
+            }
             rtPresetBuffer.publish(snapshot)
             publicationWriterActive.store(false, ordering: .sequentiallyConsistent)
             // Nothing can render (SYNT_20 P1-2 contract): adopt the banks here, as main
             // already applies the snapshot itself in that state.
             if !renderLifecycleActive.load(ordering: .sequentiallyConsistent) {
-                rtModMatrix.pullRT()
-                mseg.pullRT()
-                mseg2.pullRT()
+                if matrixChanged { rtModMatrix.pullRT() }
+                if msegChanged { mseg.pullRT() }
+                if mseg2Changed { mseg2.pullRT() }
             }
         }
     }
@@ -365,6 +381,8 @@ public extension AudioEngine {
         cachedReverbMix = max(0, min(1, snap.reverbMix))
         cachedReverbRoom = max(0, min(1, snap.reverbRoomSize))
         cachedReverbDamping = snap.reverbDamping
+        cachedReverbPreDelayMs = snap.reverbPreDelayMs
+        cachedReverbModulation = snap.reverbModulation
         if reverbWasOn && !cachedDSPReverb {
             dspReverb.reset()
         }
@@ -389,17 +407,20 @@ public extension AudioEngine {
         cachedFilter2Balance = snap.filter2Balance
         cachedFilterVowel = snap.filterVowel
 
-        cachedDelayPingPong = snap.delayPingPong || snap.rendersAllDelayInDSP || snap.rendersAllDelayInDSP
+        cachedDelayPingPong = snap.delayPingPong || snap.rendersAllDelayInDSP
+        cachedDelayModulation = snap.delayModulation
+        pingPongDelay.modulation = snap.delayModulation
+        sendDelay.modulation = snap.delayModulation
         if snap.delayPingPong || snap.rendersAllDelayInDSP {
-            delay.wetDryMix = 0.0
+            if pingPongDelay.isClearing { pingPongDelay.cancelIncrementalClear() }
             pingPongDelay.crossFeed = snap.delayPingPong
             pingPongDelay.enabled = true
             pingPongDelay.delayTime = snap.delayEffectiveTime
             pingPongDelay.feedback = snap.delayFeedback
             pingPongDelay.mix = snap.delayMix
-        } else {
+        } else if pingPongDelay.enabled {
             pingPongDelay.enabled = false
-            pingPongDelay.reset()
+            pingPongDelay.startIncrementalClear()
         }
 
         distortion.enabled = snap.distortionEnabled
@@ -451,6 +472,7 @@ public extension AudioEngine {
         cachedOscSyncEnabled = snap.oscSyncEnabled
         cachedFilterCutoff = snap.filterCutoff
         cachedFilterDrive = snap.filterDrive
+        cachedFilterResonanceComp = snap.filterResonanceComp
         cachedFilterEnvAmount = snap.filterEnvAmount
         cachedFilterKeyTracking = snap.filterKeyTracking
         cachedFilterEnvUseDedicatedADSR = snap.filterEnvUseDedicatedADSR
@@ -495,8 +517,10 @@ public extension AudioEngine {
         cachedAftertouchDeadzone = snap.aftertouchDeadzone
         cachedBusGlueEnabled = snap.busGlueEnabled
         if snap.busGlueEnabled {
-            busGlueCompressor.configureBusGlueProfile()
-        } else {
+            if !busGlueCompressor.enabled {
+                busGlueCompressor.configureBusGlueProfile()
+            }
+        } else if busGlueCompressor.enabled {
             busGlueCompressor.enabled = false
             busGlueCompressor.reset()
         }
@@ -582,6 +606,7 @@ public extension AudioEngine {
         cachedFrequencyShifterMix = snap.frequencyShifterMix
         cachedFrequencyShifterFeedback = snap.frequencyShifterFeedback
         cachedCharacter = snap.character
+        cachedPresetPan = snap.pan
         ccPanTarget = snap.pan
         ccPanRT = snap.pan
         snapCCTargetsFromLive()
@@ -605,14 +630,21 @@ public extension AudioEngine {
     /// Render thread only (via `.resetPatchState`).
     func resetPatchStateRT() {
         ccResonanceRT = -1
-        ccPanRT = 0
-        ccPanTarget = 0
+        ccPanRT = cachedPresetPan
+        ccPanTarget = cachedPresetPan
         filterL.reset()
         filterR.reset()
+        filterL.snapCutoff()
+        filterR.snapCutoff()
         dspChorus.reset()
         stereoTool.reset()
         shimmer.reset()
         dspReverb.reset()
+        sendReverb.reset()
+        pingPongDelay.reset()
+        sendDelay.reset()
+        sendFadeA = 0
+        sendFadeB = 0
         sceneHPF.reset()
         tranceStep = 0
         tranceCursor = 0
@@ -623,8 +655,22 @@ public extension AudioEngine {
         parametricEQR.reset()
         phaser.reset()
         transientShaper.reset()
+        busGlueCompressor.reset()
+        frequencyShifter.reset()
+        characterToneL.reset()
+        characterToneR.reset()
+        envelopeFollowerRT = 0
+        envelopeFollowerValue = 0
+        stealDeclickL = 0
+        stealDeclickR = 0
+        mseg.reset()
+        mseg2.reset()
         lfo.reset()
         lfo2.reset()
+        for i in 0..<AudioEngine.maxVoices {
+            voiceComb[i].reset()
+        }
+        rotary.reset()
         rotary.snapSpeeds(
             hornSlow: cachedRotaryHornSlow,
             hornFast: cachedRotaryHornFast,
@@ -789,7 +835,7 @@ public extension AudioEngine {
                 _ = commandQueue.push(.controlChange(cc: cc, value: value))
             } else if let mapped = store.mappings[cc] {
                 target = mapped
-                if target != .pan && !ccTakeoverShouldApply(cc: cc, raw: value, current: target.unit(in: next, pan: ccPanRT), target: target) {
+                if target != .pan && !ccTakeoverShouldApplyMain(cc: cc, raw: value, current: target.unit(in: next, pan: ccPanRT), target: target) {
                     continue
                 }
             } else {

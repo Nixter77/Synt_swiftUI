@@ -4,6 +4,7 @@
 //
 
 import AudioToolbox
+import AVFoundation
 import Foundation
 import Testing
 @testable import Synt_swiftUI
@@ -168,7 +169,8 @@ struct AUv3ReliabilityTests {
 
     @Test func latencyAndChannelCapabilities() throws {
         let unit = try SyntAudioUnit(componentDescription: Self.testDescription)
-        #expect(unit.latency == 0.0)
+        let expected = Double(CleanBus.lookahead) / unit.outputBusses[0].format.sampleRate
+        #expect(abs(unit.latency - expected) < 1e-6)
         #expect(unit.channelCapabilities == [0, 2])
     }
 }

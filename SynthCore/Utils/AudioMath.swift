@@ -29,16 +29,18 @@ public enum AudioMath {
         pow(10.0, decibels / 20.0)
     }
 
-    /// Saturating tanh. Clamped so the rational stays inside ±1.
+    /// Saturating tanh. Clamped so the rational stays inside ±1. NaN maps to 0.
     @inline(__always)
     public static func fastTanh(_ x: Float) -> Float {
+        guard x.isFinite else { return x.isNaN ? 0 : (x > 0 ? 1 : -1) }
         let x = min(3, max(-3, x))
         let x2 = x * x
         return x * (27 + x2) / (27 + 9 * x2)
     }
 
     public static func clamp(_ value: Float, min: Float, max: Float) -> Float {
-        Swift.min(Swift.max(value, min), max)
+        guard value.isFinite else { return value.isNaN ? min : (value > 0 ? max : min) }
+        return Swift.min(max, Swift.max(min, value))
     }
 
     /// Power-preserving scale: `1 / sqrt(max(1, activeVoices))`.
@@ -95,6 +97,10 @@ public enum AudioMath {
         knee: Float = cleanCeilingKnee,
         ceiling: Float = cleanCeilingLimit
     ) -> Float {
+        guard value.isFinite else {
+            if value.isNaN { return 0 }
+            return value > 0 ? ceiling : -ceiling
+        }
         let ax = abs(value)
         if ax <= knee || !(ceiling > knee) { return value }
         let span = ceiling - knee

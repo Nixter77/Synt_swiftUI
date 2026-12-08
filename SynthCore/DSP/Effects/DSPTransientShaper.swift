@@ -26,6 +26,7 @@ public final class DSPTransientShaper {
     private var smoothedSustain: Float = 0
     private var smoothedOutput: Float = 1.0
     private var smoothedMix: Float = 1.0
+    private var smoothersPrimed: Bool = false
     private var paramCoeff: Float = 0
 
     public init(sampleRate: Float = 44100) {
@@ -35,9 +36,9 @@ public final class DSPTransientShaper {
     public func setSampleRate(_ rate: Float) {
         let sr = max(8000, rate)
         sampleRate = sr
-        // Fast envelope: attack ~1 ms, release ~15 ms
+        // Fast envelope: attack ~1 ms, release ~25 ms (avoids bass half-cycle ripple)
         fastAttackCoeff = 1.0 - exp(-1.0 / (0.001 * sr))
-        fastReleaseCoeff = 1.0 - exp(-1.0 / (0.015 * sr))
+        fastReleaseCoeff = 1.0 - exp(-1.0 / (0.025 * sr))
         // Slow envelope: attack ~15 ms, release ~80 ms
         slowAttackCoeff = 1.0 - exp(-1.0 / (0.015 * sr))
         slowReleaseCoeff = 1.0 - exp(-1.0 / (0.080 * sr))
@@ -52,6 +53,7 @@ public final class DSPTransientShaper {
         smoothedSustain = 0
         smoothedOutput = 1.0
         smoothedMix = 1.0
+        smoothersPrimed = false
     }
 
     @inline(__always)
@@ -63,11 +65,24 @@ public final class DSPTransientShaper {
         output: Float,
         mix: Float
     ) -> (Float, Float) {
-        // Parameter smoothing
-        smoothedAttack += (attack - smoothedAttack) * paramCoeff
-        smoothedSustain += (sustain - smoothedSustain) * paramCoeff
-        smoothedOutput += (output - smoothedOutput) * paramCoeff
-        smoothedMix += (mix - smoothedMix) * paramCoeff
+        let safeAttack = attack.isFinite ? max(-1.0, min(1.0, attack)) : 0.0
+        let safeSustain = sustain.isFinite ? max(-1.0, min(1.0, sustain)) : 0.0
+        let safeOutput = output.isFinite ? max(0.0, min(2.0, output)) : 1.0
+        let safeMix = mix.isFinite ? max(0.0, min(1.0, mix)) : 1.0
+
+        if !smoothersPrimed {
+            smoothedAttack = safeAttack
+            smoothedSustain = safeSustain
+            smoothedOutput = safeOutput
+            smoothedMix = safeMix
+            smoothersPrimed = true
+        } else {
+            // Parameter smoothing
+            smoothedAttack += (safeAttack - smoothedAttack) * paramCoeff
+            smoothedSustain += (safeSustain - smoothedSustain) * paramCoeff
+            smoothedOutput += (safeOutput - smoothedOutput) * paramCoeff
+            smoothedMix += (safeMix - smoothedMix) * paramCoeff
+        }
 
         let inL = left.isFinite ? (abs(left) < 1e-15 ? 0 : left) : 0
         let inR = right.isFinite ? (abs(right) < 1e-15 ? 0 : right) : 0
@@ -89,13 +104,13 @@ public final class DSPTransientShaper {
 
         // Normalized transient and sustain energy
         let denom = max(slowEnv, 1e-4)
-        let transientNorm = min(4.0, diff / denom)
-        let sustainNorm = min(2.0, slowEnv / (fastEnv + 1e-4))
+        let transientNorm = min(3.0, diff / denom)
+        let sustainNorm = min(1.5, slowEnv / (fastEnv + 1e-4))
 
-        // Gain calculation
-        let attackGain = max(0.0, 1.0 + smoothedAttack * transientNorm * 2.0)
-        let sustainGain = max(0.0, 1.0 + smoothedSustain * sustainNorm)
-        let totalGain = min(8.0, attackGain * sustainGain) * smoothedOutput
+        // Exponential gain calculation: strictly positive (never hard-mutes to 0 on negative attack/sustain)
+        let attackGain = exp2(smoothedAttack * transientNorm * 0.65)
+        let sustainGain = exp2(smoothedSustain * sustainNorm * 1.15)
+        let totalGain = min(6.0, attackGain * sustainGain) * smoothedOutput
 
         let shapedL = inL * totalGain
         let shapedR = inR * totalGain

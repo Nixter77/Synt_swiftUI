@@ -119,8 +119,11 @@ struct OscillatorView: View {
                             value: oscillatorNumber == 1 ? $preset.osc1Volume : $preset.osc2Volume,
                             range: 0...1,
                             label: "Volume",
-                            modulated: modSources(.mix, in: preset.modMatrix),
-                            modulationAmount: modAmount(.mix, in: preset.modMatrix)
+                            modulated: modSources(oscillatorNumber == 1 ? .osc1Level : .osc2Level, in: preset.modMatrix) + modSources(.mix, in: preset.modMatrix),
+                            modulationAmount: modAmount(oscillatorNumber == 1 ? .osc1Level : .osc2Level, in: preset.modMatrix),
+                            destination: oscillatorNumber == 1 ? .osc1Level : .osc2Level,
+                            target: oscillatorNumber == 1 ? .osc1Volume : .osc2Volume,
+                            defaultValue: oscillatorNumber == 1 ? SynthPreset.defaultPreset.osc1Volume : SynthPreset.defaultPreset.osc2Volume
                         )
                         VStack(spacing: 4) {
                             Text("Octave")
@@ -147,14 +150,20 @@ struct OscillatorView: View {
                             value: oscillatorNumber == 1 ? $preset.osc1Detune : $preset.osc2Detune,
                             range: -50...50,
                             label: "Detune",
-                            format: "%.0f ct"
+                            format: "%.0f ct",
+                            destination: oscillatorNumber == 1 ? .pitch1 : .pitch2,
+                            target: oscillatorNumber == 1 ? .pitch1 : .pitch2,
+                            defaultValue: 0
                         )
                         if oscillatorNumber == 1 {
                             KnobView(
                                 value: $preset.subOscVolume,
                                 range: 0...1,
                                 label: "Sub",
-                                format: "%.0f %%"
+                                format: "%.0f %%",
+                                destination: .subLevel,
+                                target: .subOscVolume,
+                                defaultValue: 0
                             )
                         }
                         if oscillatorNumber == 2 {
@@ -162,13 +171,18 @@ struct OscillatorView: View {
                                 value: $preset.fmAmount,
                                 range: 0...1,
                                 label: "FM",
-                                format: "%.0f %%"
+                                format: "%.0f %%",
+                                destination: .fm,
+                                target: .fmAmount,
+                                defaultValue: 0
                             )
                             KnobView(
                                 value: $preset.ringModAmount,
                                 range: 0...1,
                                 label: "Ring",
-                                format: "%.0f %%"
+                                format: "%.0f %%",
+                                target: .ringModAmount,
+                                defaultValue: 0
                             )
                         }
                     }
@@ -244,7 +258,7 @@ struct OscillatorView: View {
                         }
                         .padding(.top, 4)
                     }
-                    if isWavetableSelected, audioEngine != nil {
+                    if isWavetableSelected {
                         HStack(spacing: 4) {
                             ThemeSegmented(
                                 options: [
@@ -258,22 +272,24 @@ struct OscillatorView: View {
                                 selection: wavetableIndex,
                                 accent: theme.aOsc
                             )
-                            Button {
-                                openUserWavetable()
-                            } label: {
-                                HStack(spacing: 2) {
-                                    Image(systemName: "square.and.arrow.down")
-                                    Text("Import…")
+                            if audioEngine != nil {
+                                Button {
+                                    openUserWavetable()
+                                } label: {
+                                    HStack(spacing: 2) {
+                                        Image(systemName: "square.and.arrow.down")
+                                        Text("Import…")
+                                    }
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundColor(theme.textDim)
+                                    .padding(.horizontal, 5)
+                                    .frame(height: 22)
+                                    .background(theme.inset)
+                                    .clipShape(RoundedRectangle(cornerRadius: max(theme.rSmall - 1, 2)))
                                 }
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundColor(theme.textDim)
-                                .padding(.horizontal, 5)
-                                .frame(height: 22)
-                                .background(theme.inset)
-                                .clipShape(RoundedRectangle(cornerRadius: max(theme.rSmall - 1, 2)))
+                                .buttonStyle(.plain)
+                                .help("Import WAV/AIFF sample into wavetable")
                             }
-                            .buttonStyle(.plain)
-                            .help("Import WAV/AIFF sample into wavetable")
                         }
                         .padding(.top, 4)
 
@@ -322,7 +338,7 @@ struct OscillatorView: View {
                 RoundedRectangle(cornerRadius: 3)
                     .stroke(isActive ? theme.aOsc : theme.border.opacity(0.75), lineWidth: 0.75)
             )
-            .foregroundColor(isActive ? (theme.id == .studio ? theme.bg : .white) : theme.textDim)
+            .foregroundColor(isActive ? theme.onAccent() : theme.textDim)
     }
 
     private var isWavetableSelected: Bool {
@@ -371,7 +387,7 @@ struct OscillatorView: View {
             },
             set: { value in
                 let clamped = max(0, min(5, value))
-                if clamped == 5 && WavetableOscillator.userWavetable == nil {
+                if clamped == 5 && WavetableOscillator.userWavetable == nil && audioEngine != nil {
                     openUserWavetable()
                 }
                 if let engine = audioEngine {

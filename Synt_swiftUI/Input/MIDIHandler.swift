@@ -154,7 +154,7 @@ final class MIDIHandler: ObservableObject {
         if Thread.isMainThread {
             setupError = message
         } else {
-            DispatchQueue.main.async { self.setupError = message }
+            DispatchQueue.main.async { [weak self] in self?.setupError = message }
         }
     }
 
@@ -201,7 +201,9 @@ final class MIDIHandler: ObservableObject {
         guard name != selectedDevice else { rescan(); return }
         selectedDevice = name
         // The old device can't send its note-offs / bend-center / pedal-up any more.
-        for ref in connected.keys { MIDIPortDisconnectSource(inputPort, ref) }
+        if inputPort != 0 {
+            for ref in connected.keys { MIDIPortDisconnectSource(inputPort, ref) }
+        }
         connected.removeAll()
         releaseEverything()
         rescan()
@@ -252,14 +254,16 @@ final class MIDIHandler: ObservableObject {
     private func handleEventList(_ list: UnsafePointer<MIDIEventList>) {
         let wordsOffset = Self.wordsOffset
         for packet in list.unsafeSequence() {
-            let count = Int(packet.pointee.wordCount)
+            let rawCount = Int(packet.pointee.wordCount)
+            guard rawCount <= 64 else { break }
+            let count = rawCount
             let words = UnsafeRawPointer(packet).advanced(by: wordsOffset)
                 .assumingMemoryBound(to: UInt32.self)
             var i = 0
             while i < count {
                 let word = words[i]
                 dispatch(MIDIDecode.ump(word))
-                i += MIDIDecode.umpWordCount(firstWord: word)
+                i += max(1, MIDIDecode.umpWordCount(firstWord: word))
             }
         }
     }
@@ -280,8 +284,9 @@ final class MIDIHandler: ObservableObject {
     func handleUMPWordsForTesting(_ words: [UInt32]) {
         var i = 0
         while i < words.count {
-            dispatch(MIDIDecode.ump(words[i]))
-            i += MIDIDecode.umpWordCount(firstWord: words[i])
+            let word = words[i]
+            dispatch(MIDIDecode.ump(word))
+            i += max(1, MIDIDecode.umpWordCount(firstWord: word))
         }
     }
 
@@ -300,9 +305,13 @@ final class MIDIHandler: ObservableObject {
             activity.touch()
         case let .channelVolume(value, _):
             audioEngine?.midiChannelVolume(value)
+            let raw = UInt8(min(127, max(0, Int((value * 127).rounded()))))
+            postCCDisplay(cc: 7, value: raw)
             activity.touch()
         case let .expression(value, _):
             audioEngine?.midiExpression(value)
+            let raw = UInt8(min(127, max(0, Int((value * 127).rounded()))))
+            postCCDisplay(cc: 11, value: raw)
             activity.touch()
         case let .sustain(down, _):
             audioEngine?.midiSustainPedal(down: down)
@@ -328,11 +337,9 @@ final class MIDIHandler: ObservableObject {
                 return
             }
             if let engine = audioEngine {
-                // DSP: audio thread only. Display (preset / Apple FX): one coalesced main hop.
+                // DSP: audio thread only. Display (preset / Apple FX): throttled coalesced main hop.
                 _ = engine.midiQueue.push(.controlChange(cc: controller, value: value))
-                if ccDisplay.post(cc: controller, value: value) {
-                    DispatchQueue.main.async { [weak self] in self?.drainCCDisplay() }
-                }
+                postCCDisplay(cc: controller, value: value)
             }
         case .clock:
             _ = audioEngine?.midiQueue.push(.midiClock)
@@ -344,6 +351,15 @@ final class MIDIHandler: ObservableObject {
             _ = audioEngine?.midiQueue.push(.midiStop)
         case .ignored:
             break
+        }
+    }
+
+    /// Coalesces rapid CC bursts to ~60 Hz on main so SwiftUI doesn't re-diff `SynthPreset` on every MIDI packet.
+    private func postCCDisplay(cc: UInt8, value: UInt8) {
+        if ccDisplay.post(cc: cc, value: value) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
+                self?.drainCCDisplay()
+            }
         }
     }
 

@@ -15,6 +15,8 @@ public struct BiquadCoeffs {
     public var b2: Float = 0
     public var a1: Float = 0
     public var a2: Float = 0
+
+    public static let passthrough = BiquadCoeffs()
 }
 
 /// Per-voice z⁻¹ state. Must not be shared across MIDI notes.
@@ -66,14 +68,16 @@ public final class CachedBiquadFilter {
 
     public var cutoff: Float = 5000.0 {
         didSet {
-            if abs(oldValue - cutoff) > 0.1 {
+            if cutoff.isFinite {
                 targetCutoff = cutoff
             }
         }
     }
 
     public var resonance: Float = 0.5 {
-        didSet { if abs(oldValue - resonance) > 0.001 { isDirty = true } }
+        didSet {
+            if abs(bakedResonance - resonance) > 0.001 || !resonance.isFinite { isDirty = true }
+        }
     }
 
     // Cached coefficients
@@ -95,10 +99,11 @@ public final class CachedBiquadFilter {
     /// which belongs to the main thread.
     private var resonanceOffset: Float = 0
 
-    // Parameter smoothing
+    // Parameter smoothing (0.995 exact at 44.1 kHz, scaled at other sample rates)
     private var targetCutoff: Float = 5000.0
     private var smoothedCutoff: Float = 5000.0
-    private let smoothingCoeff: Float = 0.995  // Per-sample smoothing
+    private var smoothingCoeff: Float = 0.995
+    private var bakedResonance: Float = -10.0
 
     // Cached sample rate for coefficient calculation
     private var cachedSampleRate: Float = 44100.0
@@ -106,8 +111,17 @@ public final class CachedBiquadFilter {
     // Denormal threshold
     private let denormalThreshold: Float = 1.0e-15
 
+    private func updateSmoothingCoeff(sampleRate: Float) {
+        if abs(sampleRate - 44_100.0) < 0.5 {
+            smoothingCoeff = 0.995
+        } else {
+            smoothingCoeff = pow(0.995, 44_100.0 / max(8_000.0, sampleRate))
+        }
+    }
+
     public func setSampleRate(_ sampleRate: Float) {
         cachedSampleRate = max(8_000, sampleRate)
+        updateSmoothingCoeff(sampleRate: cachedSampleRate)
         recalculateCoefficients(sampleRate: cachedSampleRate)
         isDirty = false
     }
@@ -117,6 +131,13 @@ public final class CachedBiquadFilter {
         x2 = 0.0
         y1 = 0.0
         y2 = 0.0
+        isDirty = true
+    }
+
+    /// Snaps the internal cutoff smoother straight to `targetCutoff` (used on preset switches
+    /// so dark patches do not sweep down from the previous patch's bright cutoff).
+    public func snapCutoff() {
+        smoothedCutoff = targetCutoff
         isDirty = true
     }
 
@@ -132,6 +153,7 @@ public final class CachedBiquadFilter {
         // Recalculate coefficients only when dirty
         if isDirty || abs(cachedSampleRate - sampleRate) > 0.1 {
             cachedSampleRate = sampleRate
+            updateSmoothingCoeff(sampleRate: sampleRate)
             recalculateCoefficients(sampleRate: sampleRate)
             isDirty = false
         }
@@ -177,6 +199,7 @@ public final class CachedBiquadFilter {
         }
         if isDirty || abs(cachedSampleRate - sampleRate) > 0.1 {
             cachedSampleRate = sampleRate
+            updateSmoothingCoeff(sampleRate: sampleRate)
             recalculateCoefficients(sampleRate: sampleRate)
             isDirty = false
         }
@@ -193,6 +216,7 @@ public final class CachedBiquadFilter {
     }
 
     private func recalculateCoefficients(sampleRate: Float) {
+        bakedResonance = resonance
         let c = Self.coefficients(
             type: type,
             cutoff: smoothedCutoff,

@@ -203,19 +203,23 @@ struct FXChainView: View {
             EmptyView()
         } content: {
             VStack(alignment: .leading, spacing: 8) {
-                Toggle("Fast", isOn: $preset.rotaryFast)
-                .font(.system(size: 11, weight: .semibold))
-                .toggleStyle(.switch)
-                HStack(spacing: 6) {
-                    KnobView(value: $preset.rotaryHornSlow, range: 0.2...3, label: "Horn Slow", format: "%.2f")
-                    KnobView(value: $preset.rotaryHornFast, range: 1...12, label: "Horn Fast", format: "%.2f")
-                    KnobView(value: $preset.rotaryDrumSlow, range: 0.15...2.5, label: "Drum Slow", format: "%.2f")
-                    KnobView(value: $preset.rotaryDrumFast, range: 1...10, label: "Drum Fast", format: "%.2f")
+                HStack {
+                    Text("Fast Rotor")
+                        .themeCaption(theme, size: 10)
+                        .foregroundColor(theme.textDim)
+                    Spacer()
+                    ThemeToggle(isOn: $preset.rotaryFast)
                 }
                 HStack(spacing: 6) {
-                    KnobView(value: $preset.rotaryDrive, range: 0...1, label: "Drive", format: "%.2f")
-                    KnobView(value: $preset.rotaryMix, range: 0...1, label: "Mix", format: "%.2f")
-                    KnobView(value: $preset.rotaryAccel, range: 0.2...20, label: "Accel", format: "%.1f")
+                    KnobView(value: $preset.rotaryHornSlow, range: 0.2...3, label: "Horn Slow", format: "%.2f", defaultValue: SynthPreset.defaultPreset.rotaryHornSlow)
+                    KnobView(value: $preset.rotaryHornFast, range: 1...12, label: "Horn Fast", format: "%.2f", defaultValue: SynthPreset.defaultPreset.rotaryHornFast)
+                    KnobView(value: $preset.rotaryDrumSlow, range: 0.15...2.5, label: "Drum Slow", format: "%.2f", defaultValue: SynthPreset.defaultPreset.rotaryDrumSlow)
+                    KnobView(value: $preset.rotaryDrumFast, range: 1...10, label: "Drum Fast", format: "%.2f", defaultValue: SynthPreset.defaultPreset.rotaryDrumFast)
+                }
+                HStack(spacing: 6) {
+                    KnobView(value: $preset.rotaryDrive, range: 0...1, label: "Drive", format: "%.2f", defaultValue: 0)
+                    KnobView(value: $preset.rotaryMix, range: 0...1, label: "Mix", format: "%.2f", defaultValue: 1)
+                    KnobView(value: $preset.rotaryAccel, range: 0.2...20, label: "Accel", format: "%.1f", defaultValue: SynthPreset.defaultPreset.rotaryAccel)
                 }
             }
         }
@@ -327,7 +331,7 @@ struct FXChainView: View {
                     } label: {
                         Text(preset.perlinTempoSync ? "SYNC" : "FREE")
                             .font(.system(size: 9, weight: .bold))
-                            .foregroundColor(preset.perlinTempoSync ? theme.bg : theme.textDim)
+                            .foregroundColor(preset.perlinTempoSync ? theme.onAccent(brightBaseline: true) : theme.textDim)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 2)
                             .background(RoundedRectangle(cornerRadius: 3).fill(preset.perlinTempoSync ? theme.aMod : theme.inset))
@@ -390,9 +394,9 @@ struct FXChainView: View {
                 }
 
                 HStack(spacing: 8) {
-                    KnobView(value: distortionDrive, range: 0...1, label: "Drive")
-                    KnobView(value: distortionTone, range: 0...1, label: "Tone")
-                    KnobView(value: distortionMix, range: 0...1, label: "Mix", target: .distortionMix)
+                    KnobView(value: distortionDrive, range: 0...1, label: "Drive", target: .distortionDrive, defaultValue: 0.3)
+                    KnobView(value: distortionTone, range: 0...1, label: "Tone", defaultValue: 0.5)
+                    KnobView(value: distortionMix, range: 0...1, label: "Mix", target: .distortionMix, defaultValue: 0.5)
                 }
             }
         }
@@ -451,14 +455,14 @@ struct FXChainView: View {
                 .font(.system(size: 11, design: .rounded))
 
                 HStack(spacing: 8) {
-                    KnobView(value: phaserRate, range: 0.05...5, label: "Rate", format: "%.2fHz")
-                    KnobView(value: phaserDepth, range: 0...1, label: "Depth")
-                    KnobView(value: phaserMix, range: 0...1, label: "Mix", target: .phaserMix)
+                    KnobView(value: phaserRate, range: 0.05...5, label: "Rate", format: "%.2fHz", target: .phaserRate, defaultValue: 0.5)
+                    KnobView(value: phaserDepth, range: 0...1, label: "Depth", target: .phaserDepth, defaultValue: 0.5)
+                    KnobView(value: phaserMix, range: 0...1, label: "Mix", target: .phaserMix, defaultValue: 0.5)
                 }
                 HStack(spacing: 8) {
-                    KnobView(value: phaserFeedback, range: -0.9...0.9, label: "Fdbk")
-                    KnobView(value: phaserCenter, range: 200...4000, label: "Center", format: "%.0fHz")
-                    KnobView(value: phaserSpread, range: 0...1, label: "Spread")
+                    KnobView(value: phaserFeedback, range: -0.9...0.9, label: "Fdbk", defaultValue: 0)
+                    KnobView(value: phaserCenter, range: 200...4000, label: "Center", format: "%.0fHz", defaultValue: 1000)
+                    KnobView(value: phaserSpread, range: 0...1, label: "Spread", defaultValue: 0.5)
                 }
             }
         }
@@ -539,9 +543,9 @@ struct FXChainView: View {
         ) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    KnobView(value: $preset.chorusRate, range: 0.1...5.0, label: "Rate", format: "%.1fHz")
-                    KnobView(value: $preset.chorusDepth, range: 0...1, label: "Depth")
-                    KnobView(value: $preset.chorusMix, range: 0...1, label: "Mix", target: .chorusMix)
+                    KnobView(value: $preset.chorusRate, range: 0.1...5.0, label: "Rate", format: "%.1fHz", target: .chorusRate, defaultValue: 0.8)
+                    KnobView(value: $preset.chorusDepth, range: 0...1, label: "Depth", target: .chorusDepth, defaultValue: 0.5)
+                    KnobView(value: $preset.chorusMix, range: 0...1, label: "Mix", destination: .chorusMix, target: .chorusMix, defaultValue: 0)
                 }
                 if preset.chorusFlanger {
                     HStack(spacing: 8) {
@@ -617,33 +621,36 @@ struct FXChainView: View {
                 }
             }
         ) {
-            HStack(spacing: 8) {
-                if preset.delayTempoSync {
-                    VStack(spacing: 2) {
-                        Menu {
-                            ForEach(TimeDivision.allCases, id: \.self) { div in
-                                Button(div.rawValue) { preset.delaySyncDivision = div }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    if preset.delayTempoSync {
+                        VStack(spacing: 2) {
+                            Menu {
+                                ForEach(TimeDivision.allCases, id: \.self) { div in
+                                    Button(div.rawValue) { preset.delaySyncDivision = div }
+                                }
+                            } label: {
+                                Text(preset.delaySyncDivision.rawValue)
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundColor(theme.aFx)
+                                    .frame(width: 50, height: 26)
+                                    .background(theme.card)
+                                    .cornerRadius(4)
+                                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(theme.aFx.opacity(0.5), lineWidth: 1))
                             }
-                        } label: {
-                            Text(preset.delaySyncDivision.rawValue)
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundColor(theme.aFx)
-                                .frame(width: 50, height: 26)
-                                .background(theme.card)
-                                .cornerRadius(4)
-                                .overlay(RoundedRectangle(cornerRadius: 4).stroke(theme.aFx.opacity(0.5), lineWidth: 1))
+                            .menuStyle(.borderlessButton)
+                            Text("Sync")
+                                .themeCaption(theme, size: 9)
+                                .foregroundColor(theme.textDim)
                         }
-                        .menuStyle(.borderlessButton)
-                        Text("Sync")
-                            .themeCaption(theme, size: 9)
-                            .foregroundColor(theme.textDim)
+                        .frame(width: 50, height: 50)
+                    } else {
+                        KnobView(value: $preset.delayTime, range: 0.01...1.0, label: "Time", format: "%.2fs", target: .delayTime, defaultValue: 0.3)
                     }
-                    .frame(width: 50, height: 50)
-                } else {
-                    KnobView(value: $preset.delayTime, range: 0.01...1.0, label: "Time", format: "%.2fs")
+                    KnobView(value: $preset.delayFeedback, range: 0...0.9, label: "Feedback", target: .delayFeedback, defaultValue: 0.4)
+                    KnobView(value: $preset.delayMix, range: 0...1, label: "Mix", destination: .delayMix, target: .delayMix, defaultValue: 0)
                 }
-                KnobView(value: $preset.delayFeedback, range: 0...0.9, label: "Feedback")
-                KnobView(value: $preset.delayMix, range: 0...1, label: "Mix", target: .delayMix)
+                KnobView(value: $preset.delayModulation, range: 0...1, label: "Mod", defaultValue: 0)
             }
         }
     }
@@ -681,12 +688,16 @@ struct FXChainView: View {
         ) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    KnobView(value: $preset.reverbMix, range: 0...1, label: "Mix", target: .reverbMix)
-                    KnobView(value: $preset.reverbRoomSize, range: 0...1, label: "Room")
-                    KnobView(value: $preset.reverbShimmer, range: 0...1, label: "Shimmer", format: "%.0f%%")
+                    KnobView(value: $preset.reverbMix, range: 0...1, label: "Mix", destination: .reverbMix, target: .reverbMix, defaultValue: 0.2)
+                    KnobView(value: $preset.reverbRoomSize, range: 0...1, label: "Room", target: .reverbRoomSize, defaultValue: 0.5)
+                    KnobView(value: $preset.reverbShimmer, range: 0...1, label: "Shimmer", format: "%.0f%%", target: .reverbShimmer, defaultValue: 0)
                 }
                 if preset.dspReverbEnabled {
-                    KnobView(value: $preset.reverbDamping, range: 0...1, label: "Damp")
+                    HStack(spacing: 8) {
+                        KnobView(value: $preset.reverbDamping, range: 0...1, label: "Damp", defaultValue: 0.4)
+                        KnobView(value: $preset.reverbPreDelayMs, range: 0...80, label: "PreDly", format: "%.0fms", defaultValue: 0)
+                        KnobView(value: $preset.reverbModulation, range: 0...1, label: "Mod", defaultValue: 0)
+                    }
                 }
             }
         }

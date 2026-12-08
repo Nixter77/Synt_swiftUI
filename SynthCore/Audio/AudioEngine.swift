@@ -12,6 +12,9 @@
 import AVFoundation
 import AudioToolbox
 import Combine
+#if os(macOS)
+import CoreAudio
+#endif
 import os
 import SwiftUI
 import Synchronization
@@ -156,6 +159,8 @@ public final class AudioEngine: ObservableObject, @unchecked Sendable {
     private var uiPressedKeys: Set<Int> = []
     /// Keys held on MIDI. Written by the CoreMIDI thread, polled by main.
     public let midiKeys = AtomicKeyBits()
+    /// Transient note-on pulses so staccato MIDI notes (<33 ms) still flash on the UI keyboard.
+    public let midiKeysPulse = AtomicKeyBits()
     private var lastMIDIKeyBits: (lo: UInt64, hi: UInt64) = (0, 0)
     private var lastMIDIKeySet: Set<Int> = []
     public let meters = AudioMeterModel()
@@ -213,7 +218,39 @@ public final class AudioEngine: ObservableObject, @unchecked Sendable {
     public let voiceDualPtr: UnsafeMutablePointer<Unmanaged<DSPDualFilter>>
     public let voiceFormantPtr: UnsafeMutablePointer<Unmanaged<DSPFormantFilter>>
     public let voiceCombPtr: UnsafeMutablePointer<Unmanaged<DSPCombFilter>>
+    /// Per-voice ADSR time-constant caches (32 slots, RT-owned, zero ARC).
+    public let voiceAmpEnvCache: UnsafeMutablePointer<VoiceADSRCache>
+    public let voiceFilterEnvCache: UnsafeMutablePointer<VoiceADSRCache>
+    public let voiceModEnvCache: UnsafeMutablePointer<VoiceADSRCache>
+    /// Shared per-sample formant templates so 32 voices reuse one 5-biquad coeff build.
+    public let formantTemplate = DSPFormantFilter()
+    public let formantTemplate2 = DSPFormantFilter()
     public var activeVoiceCountRT: Int = 0
+    /// Monotonic audio-thread trigger counter so voice stealing prefers mature/older notes over brand-new chord notes.
+    public var voiceTriggerSerialRT: UInt64 = 0
+    /// Cached preset pan so patch reset restores authored pan rather than zeroing it.
+    public var cachedPresetPan: Float = 0
+    /// Idle gate for `advanceCCSmoothers()` (false while all CC targets match live values).
+    public var hasActiveCCSmoothers: Bool = false
+    /// Dirty flags to avoid 26 atomic stores/sample when modulation matrix is idle.
+    public var liveModGlobalActive: Bool = false
+    public var liveModVoiceActive: Bool = false
+    /// Deduplication caches for main-thread preset publication (skips redundant MSEG/matrix bank rebuilds on knob drags).
+    var lastPublishedMSEG: MSEGPreset?
+    var lastPublishedMSEG2: MSEGPreset?
+    var lastPublishedModMatrix: [ModMatrixEntry]?
+    /// Steal de-click residual (audio thread). See `absorbStolenVoiceOutput(at:)`.
+    public var stealDeclickL: Float = 0
+    public var stealDeclickR: Float = 0
+    /// Per-sample decay, ~0.7 ms time constant (≈ −60 dB in 5 ms). Refreshed with the sample rate.
+    public var stealDeclickCoef: Float = AudioEngine.stealDeclickCoef(sampleRate: 44_100)
+    /// Hard steals since the last reset (diagnostics / tests).
+    public var stealCountRT: Int = 0
+
+    public static func stealDeclickCoef(sampleRate: Double) -> Float {
+        let sr = max(8_000, sampleRate)
+        return Float(exp(-1.0 / (0.0007 * sr)))
+    }
     /// Audio-thread note-off counter. Newer releases have a higher serial.
     public var releaseSerialRT: Int = 1
 
@@ -232,6 +269,7 @@ public final class AudioEngine: ObservableObject, @unchecked Sendable {
     public var cachedOscSyncEnabled: Bool = false
     public var cachedFilterCutoff: Float = 5000.0
     public var cachedFilterDrive: Float = 0
+    public var cachedFilterResonanceComp: Float = 0
     /// Render-owned CC override for the base resonance (-1 = none). Applied as a
     /// render-local offset; `filterL/R.resonance` keep their single writer (main).
     public var ccResonanceRT: Float = -1
@@ -259,11 +297,15 @@ public final class AudioEngine: ObservableObject, @unchecked Sendable {
     public var ccLfoDepthTarget: Float = 0
     public var ccSmoothCoeff: Float = 0
     public var ccSmoothCoeffSampleRate: Double = 0
-    /// Soft takeover. All bits set = every knob is live. A patch change clears them.
+    /// Soft takeover (RT-owned). All bits set = every knob is live. A patch change clears them.
     public let ccCaughtLo = Atomic<UInt64>(UInt64.max)
     public let ccCaughtHi = Atomic<UInt64>(UInt64.max)
-    /// Last raw CC seen while a knob was waiting to catch. 255 = none yet.
+    /// Last raw CC seen on RT while a knob was waiting to catch. 255 = none yet.
     public let ccLastRaw = UnsafeMutablePointer<Atomic<UInt8>>.allocate(capacity: 128)
+    /// Main-thread-only soft takeover mirror so UI updates never race with RT `ccLastRaw`.
+    var ccCaughtMainLo: UInt64 = UInt64.max
+    var ccCaughtMainHi: UInt64 = UInt64.max
+    var ccLastRawMain: [UInt8] = Array(repeating: 255, count: 128)
     public var midiSmoothCoeff: Float = 0
     public var midiSmoothCoeffSampleRate: Double = 0
     /// `filterL.resonance` when the CC arrived; a later knob / preset change drops the override.
@@ -343,11 +385,23 @@ public final class AudioEngine: ObservableObject, @unchecked Sendable {
     @Published public var keyboardTouch: KeyboardTouch = .normal {
         didSet { keyboardTouchRaw.store(keyboardTouch.rawValue, ordering: .releasing) }
     }
+    /// Any-thread atomic setter used by AU `fullState` restore without racing `@Published`.
+    public func setKeyboardTouchAtomic(_ touch: KeyboardTouch) {
+        keyboardTouchRaw.store(touch.rawValue, ordering: .releasing)
+    }
     /// App-wide CC7/CC11. Off leaves the preset flag as the only gate.
-    /// didSet does not run for the initial false, so the cache starts false.
-    public var cachedGlobalExpressionCC = false
+    /// Backed by an atomic so AU `fullState` and RT render never data-race.
+    private let globalExpressionCCAtomic = Atomic<Bool>(false)
+    public var cachedGlobalExpressionCC: Bool {
+        get { globalExpressionCCAtomic.load(ordering: .acquiring) }
+        set { globalExpressionCCAtomic.store(newValue, ordering: .releasing) }
+    }
     @Published public var globalExpressionCC = false {
-        didSet { cachedGlobalExpressionCC = globalExpressionCC }
+        didSet { globalExpressionCCAtomic.store(globalExpressionCC, ordering: .releasing) }
+    }
+    /// Any-thread atomic setter used by AU `fullState` restore without racing `@Published`.
+    public func setGlobalExpressionCCAtomic(_ enabled: Bool) {
+        globalExpressionCCAtomic.store(enabled, ordering: .releasing)
     }
 
     /// Touch curve once, before the preset curve. Normal returns the same bits.
@@ -358,7 +412,7 @@ public final class AudioEngine: ObservableObject, @unchecked Sendable {
         meteringState.setPlayedVelocity(shaped)
         return shaped
     }
-    public static let maxActiveRamps = 8
+    public static let maxActiveRamps = 32
     public var activeRamps = [ActiveParameterRamp](repeating: ActiveParameterRamp(), count: maxActiveRamps)
     public var hasActiveRamps = false
     /// Knob values for Apple Delay and Reverb. The parameter provider reads these
@@ -467,6 +521,9 @@ public final class AudioEngine: ObservableObject, @unchecked Sendable {
     public var cachedReverbMix: Float = 0
     public var cachedReverbRoom: Float = 0.5
     public var cachedReverbDamping: Float = 0.4
+    public var cachedReverbPreDelayMs: Float = 0.0
+    public var cachedReverbModulation: Float = 0.0
+    public var cachedDelayModulation: Float = 0.0
     public var cachedSendA: Float = 0
     public var cachedSendB: Float = 0
     public var cachedSendDelayTime: Float = 0.3
@@ -708,6 +765,8 @@ public final class AudioEngine: ObservableObject, @unchecked Sendable {
 
     // Oscilloscope Capture (audio thread buffer → AtomicMeteringState)
     public var scopeBuffer: [Float] = Array(repeating: 0.0, count: 512)
+    public var scopeBufferL: [Float] = Array(repeating: 0.0, count: 512)
+    public var scopeBufferR: [Float] = Array(repeating: 0.0, count: 512)
     public var scopeIndex: Int = 0
     public var isCapturingScope: Bool = true
 
@@ -721,7 +780,7 @@ public final class AudioEngine: ObservableObject, @unchecked Sendable {
     public var latchedKeysForArp = MIDIKeySet()
     public var playedKeysForArp: [Int] = {
         var a: [Int] = []
-        a.reserveCapacity(32)
+        a.reserveCapacity(128)
         return a
     }()
 
@@ -744,12 +803,28 @@ public final class AudioEngine: ObservableObject, @unchecked Sendable {
         voiceDualPtr = .allocate(capacity: AudioEngine.maxVoices)
         voiceFormantPtr = .allocate(capacity: AudioEngine.maxVoices)
         voiceCombPtr = .allocate(capacity: AudioEngine.maxVoices)
+        voiceAmpEnvCache = .allocate(capacity: AudioEngine.maxVoices)
+        voiceFilterEnvCache = .allocate(capacity: AudioEngine.maxVoices)
+        voiceModEnvCache = .allocate(capacity: AudioEngine.maxVoices)
+        voiceAmpEnvCache.initialize(repeating: VoiceADSRCache(), count: AudioEngine.maxVoices)
+        voiceFilterEnvCache.initialize(repeating: VoiceADSRCache(), count: AudioEngine.maxVoices)
+        voiceModEnvCache.initialize(repeating: VoiceADSRCache(), count: AudioEngine.maxVoices)
         for i in 0..<AudioEngine.maxVoices {
             (voiceDualPtr + i).initialize(to: Unmanaged.passUnretained(voiceDual[i]))
             (voiceFormantPtr + i).initialize(to: Unmanaged.passUnretained(voiceFormant[i]))
             (voiceCombPtr + i).initialize(to: Unmanaged.passUnretained(voiceComb[i]))
         }
         _ = MIDIControlTarget.from(rtIndex: 0) // warm the static table off the audio thread
+
+        // Allocate DSP reverb tanks and prime rate-dependent processors for the default 44.1 kHz
+        // rate so standalone / offline renders at 44.1 kHz never drop DSP or Send A reverb.
+        dspReverb.allocate(sampleRate: sampleRate)
+        sendReverb.allocate(sampleRate: sampleRate)
+        distortion.setSampleRate(Float(sampleRate))
+        meteringState.setSampleRate(sampleRate)
+        formantTemplate.prepare(sampleRate: sampleRate, maxFrames: 512)
+        formantTemplate2.prepare(sampleRate: sampleRate, maxFrames: 512)
+        isCapturingScope = !audioUnitHosted
 
         // Attach wavetable engines before first render (used only if waveform == .wavetable).
         oscillator1.wavetableEngine = wavetableEngine1
@@ -864,6 +939,8 @@ public final class AudioEngine: ObservableObject, @unchecked Sendable {
         }
         if targetIndex == -1 {
             targetIndex = 0
+            // Snap evicted ramp to its target so simultaneous automation lanes never hang mid-ramp.
+            applyAddressedParameterRT(id: activeRamps[0].id, value: activeRamps[0].targetValue)
         }
         activeRamps[targetIndex] = ActiveParameterRamp(
             id: id,
@@ -962,6 +1039,12 @@ public final class AudioEngine: ObservableObject, @unchecked Sendable {
         voiceFormantPtr.deallocate()
         voiceCombPtr.deinitialize(count: AudioEngine.maxVoices)
         voiceCombPtr.deallocate()
+        voiceAmpEnvCache.deinitialize(count: AudioEngine.maxVoices)
+        voiceAmpEnvCache.deallocate()
+        voiceFilterEnvCache.deinitialize(count: AudioEngine.maxVoices)
+        voiceFilterEnvCache.deallocate()
+        voiceModEnvCache.deinitialize(count: AudioEngine.maxVoices)
+        voiceModEnvCache.deallocate()
     }
 
     private static func makePeakLimiter() -> AVAudioUnitEffect {
@@ -992,6 +1075,7 @@ public final class AudioEngine: ObservableObject, @unchecked Sendable {
 
         if needsRateChange {
             sampleRate = rate
+            stealDeclickCoef = Self.stealDeclickCoef(sampleRate: rate)
             pushSampleRateToDSP(rate)
         }
         if needsGraph {
@@ -1018,9 +1102,12 @@ public final class AudioEngine: ObservableObject, @unchecked Sendable {
         rotary.setSampleRate(rate)
         transientShaper.setSampleRate(rateF)
         busGlueCompressor.setSampleRate(rateF)
+        distortion.setSampleRate(rateF)
         shimmer.setSampleRate(rate)
         dspReverb.allocate(sampleRate: rate)
         sendReverb.allocate(sampleRate: rate)
+        formantTemplate.prepare(sampleRate: rate, maxFrames: 512)
+        formantTemplate2.prepare(sampleRate: rate, maxFrames: 512)
         prepareVoiceFilters(sampleRate: rate, maxFrames: 512)
         mseg.prepare(sampleRate: rate)
         mseg2.prepare(sampleRate: rate)
@@ -1031,6 +1118,7 @@ public final class AudioEngine: ObservableObject, @unchecked Sendable {
         cleanBus.setSampleRate(rateF)
         filterL.setSampleRate(rateF)
         filterR.setSampleRate(rateF)
+        meteringState.setSampleRate(rate)
         updateEnvFollowerCoeffs(rate: rate)
     }
 
@@ -1112,6 +1200,9 @@ public final class AudioEngine: ObservableObject, @unchecked Sendable {
         guard !RuntimeEnvironment.isUnitTestHost else { return }
         guard !engine.isRunning else { return }
         installConfigurationObserver()
+        #if os(macOS)
+        requestLowLatencyBufferSizeIfNeeded(targetFrames: 128)
+        #endif
         let deviceRate = engine.outputNode.outputFormat(forBus: 0).sampleRate
         if deviceRate >= 8_000 {
             applySampleRate(deviceRate, rebuildGraph: true)
@@ -1125,6 +1216,47 @@ public final class AudioEngine: ObservableObject, @unchecked Sendable {
             Self.log.error("Failed to start audio engine: \(error.localizedDescription, privacy: .public)")
         }
     }
+
+    #if os(macOS)
+    /// Best-effort CoreAudio HAL buffer size request (128 frames ≈ 2.9 ms @ 44.1 kHz).
+    /// Only lowers the device buffer size when larger than `targetFrames`; ignored if unsupported.
+    private func requestLowLatencyBufferSizeIfNeeded(targetFrames: UInt32) {
+        var deviceID = AudioDeviceID(0)
+        var propSize = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &propSize, &deviceID) == noErr,
+              deviceID != 0 else { return }
+
+        var frameAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyBufferFrameSize,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var currentFrames: UInt32 = 0
+        var framesSize = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(deviceID, &frameAddr, 0, nil, &framesSize, &currentFrames) == noErr,
+              currentFrames > targetFrames else { return }
+
+        var desired = targetFrames
+        var rangeAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyBufferFrameSizeRange,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var range = AudioValueRange(mMinimum: 0, mMaximum: 0)
+        var rangeSize = UInt32(MemoryLayout<AudioValueRange>.size)
+        if AudioObjectGetPropertyData(deviceID, &rangeAddr, 0, nil, &rangeSize, &range) == noErr,
+           range.mMinimum > 0, range.mMaximum >= range.mMinimum {
+            desired = UInt32(max(range.mMinimum, min(range.mMaximum, Double(targetFrames))))
+        }
+        guard desired < currentFrames else { return }
+        _ = AudioObjectSetPropertyData(deviceID, &frameAddr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &desired)
+    }
+    #endif
 
     public func stop() {
         if isRecording {
@@ -1172,23 +1304,14 @@ public final class AudioEngine: ObservableObject, @unchecked Sendable {
     }
 
     public func noteOn(midiNote: Int, velocity: Float = 1.0) {
-        // Read preset only on non-audio path; push RT-safe command.
-        // Arp must go through keyDown so the velocity is stored for arpInputVelocity.
-        // arpKeyDown alone drops it and every arp tick falls back to 0.8.
-        if preset.arpMode != .off {
-            _ = commandQueue.push(.keyDown(midiNote: midiNote, velocity: velocity))
-        } else {
-            _ = commandQueue.push(.noteOn(midiNote: midiNote, velocity: velocity))
-        }
+        // Always route through .keyDown so the audio thread owns arp-vs-voice routing
+        // and mid-hold Arp toggles can never leave stranded notes.
+        _ = commandQueue.push(.keyDown(midiNote: midiNote, velocity: velocity))
         updatePressedKeys { $0.insert(midiNote) }
     }
 
     public func noteOff(midiNote: Int, releaseVelocity: Float = 0.5) {
-        if preset.arpMode != .off {
-            _ = commandQueue.push(.arpKeyUp(midiNote: midiNote))
-        } else {
-            _ = commandQueue.push(.noteOff(midiNote: midiNote, releaseVelocity: releaseVelocity))
-        }
+        _ = commandQueue.push(.keyUp(midiNote: midiNote, releaseVelocity: releaseVelocity))
         updatePressedKeys { $0.remove(midiNote) }
     }
 
@@ -1202,6 +1325,7 @@ public final class AudioEngine: ObservableObject, @unchecked Sendable {
             _ = midiQueue.push(.keyDown(midiNote: midiNote, velocity: velocity))
         }
         midiKeys.insert(midiNote)
+        midiKeysPulse.insert(midiNote)
     }
 
     public func midiNoteOff(midiNote: Int, channel: UInt8 = 0, releaseVelocity: Float = 0.5) {
@@ -1348,9 +1472,11 @@ public final class AudioEngine: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// Main thread. Merges UI keys with the polled MIDI bits; publishes on change only.
+    /// Main thread. Merges UI keys with the polled MIDI bits (including transient staccato pulses); publishes on change only.
     public func refreshKeyDisplay() {
-        let bits = midiKeys.bits
+        let heldBits = midiKeys.bits
+        let pulseBits = midiKeysPulse.takeAndClearBits()
+        let bits = (lo: heldBits.lo | pulseBits.lo, hi: heldBits.hi | pulseBits.hi)
         if bits != lastMIDIKeyBits {
             lastMIDIKeyBits = bits
             lastMIDIKeySet = AtomicKeyBits.notes(lo: bits.lo, hi: bits.hi)
@@ -1693,37 +1819,60 @@ public final class AudioEngine: ObservableObject, @unchecked Sendable {
 
     // MARK: - Audio Output Recorder
     @Published public var isRecording: Bool = false
+    private let recordingLock = NSLock()
     private var recordingFile: AVAudioFile?
     private var recordingURL: URL?
 
     @discardableResult
     public func startRecording(to fileURL: URL? = nil) -> Bool {
-        guard !isRecording else { return false }
-        let targetURL = fileURL ?? FileManager.default.temporaryDirectory.appendingPathComponent("Synth_\(Int(Date().timeIntervalSince1970)).wav")
+        recordingLock.lock()
+        guard !isRecording else {
+            recordingLock.unlock()
+            return false
+        }
+        let targetURL = fileURL ?? FileManager.default.temporaryDirectory.appendingPathComponent("Synth_\(Int(Date().timeIntervalSince1970))_\(UUID().uuidString).wav")
         let mixer = engine.mainMixerNode
         let format = mixer.outputFormat(forBus: 0)
-        guard format.sampleRate > 0 && format.channelCount > 0 else { return false }
+        guard format.sampleRate > 0 && format.channelCount > 0 else {
+            recordingLock.unlock()
+            return false
+        }
 
         do {
-            recordingFile = try AVAudioFile(forWriting: targetURL, settings: format.settings)
+            let file = try AVAudioFile(forWriting: targetURL, settings: format.settings)
+            recordingFile = file
             recordingURL = targetURL
+            isRecording = true
+            recordingLock.unlock()
             mixer.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
-                guard let self = self, let file = self.recordingFile else { return }
+                guard let self else { return }
+                self.recordingLock.lock()
+                defer { self.recordingLock.unlock() }
+                guard let file = self.recordingFile else { return }
                 try? file.write(from: buffer)
             }
-            isRecording = true
             return true
         } catch {
+            recordingFile = nil
+            recordingURL = nil
+            recordingLock.unlock()
             Self.log.error("Failed to start audio recording: \(error.localizedDescription, privacy: .public)")
             return false
         }
     }
 
     public func stopRecording() -> URL? {
-        guard isRecording else { return nil }
-        engine.mainMixerNode.removeTap(onBus: 0)
+        recordingLock.lock()
+        guard isRecording else {
+            recordingLock.unlock()
+            return nil
+        }
         recordingFile = nil
+        let finishedURL = recordingURL
+        recordingURL = nil
         isRecording = false
-        return recordingURL
+        recordingLock.unlock()
+        engine.mainMixerNode.removeTap(onBus: 0)
+        return finishedURL
     }
 }

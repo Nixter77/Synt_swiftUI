@@ -25,7 +25,7 @@ struct LFOView: View {
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1)
                         .background(showsMSEG ? theme.aLFO : Color.clear)
-                        .foregroundColor(showsMSEG ? .black : theme.textDim)
+                        .foregroundColor(showsMSEG ? theme.onAccent(brightBaseline: true) : theme.textDim)
                         .overlay(RoundedRectangle(cornerRadius: 3).stroke(theme.aLFO.opacity(0.6), lineWidth: 1))
                         .cornerRadius(3)
                 }
@@ -79,7 +79,7 @@ struct LFOView: View {
                                 .padding(.horizontal, 4)
                                 .padding(.vertical, 1)
                                 .background(synced ? theme.aLFO : Color.clear)
-                                .foregroundColor(synced ? .black : theme.textDim)
+                                .foregroundColor(synced ? theme.onAccent(brightBaseline: true) : theme.textDim)
                                 .overlay(RoundedRectangle(cornerRadius: 3).stroke(theme.aLFO.opacity(0.6), lineWidth: 1))
                                 .cornerRadius(3)
                         }
@@ -129,7 +129,10 @@ struct LFOView: View {
                                     label: "Rate",
                                     format: "%.1f Hz",
                                     modulated: modSources(.lfoRate, in: preset.modMatrix),
-                                    modulationAmount: modAmount(.lfoRate, in: preset.modMatrix)
+                                    modulationAmount: modAmount(.lfoRate, in: preset.modMatrix),
+                                    destination: .lfoRate,
+                                    target: .lfoRate,
+                                    defaultValue: SynthPreset.defaultPreset.lfoRate
                                 )
                             }
                             KnobView(
@@ -137,7 +140,10 @@ struct LFOView: View {
                                 range: 0...1,
                                 label: "Depth",
                                 modulated: modSources(.lfoDepth, in: preset.modMatrix),
-                                modulationAmount: modAmount(.lfoDepth, in: preset.modMatrix)
+                                modulationAmount: modAmount(.lfoDepth, in: preset.modMatrix),
+                                destination: .lfoDepth,
+                                target: .lfoDepth,
+                                defaultValue: SynthPreset.defaultPreset.lfoDepth
                             )
                         } else {
                             if preset.lfo2TempoSync {
@@ -166,13 +172,15 @@ struct LFOView: View {
                                     value: $preset.lfo2Rate,
                                     range: 0.1...20,
                                     label: "Rate",
-                                    format: "%.1f Hz"
+                                    format: "%.1f Hz",
+                                    defaultValue: SynthPreset.defaultPreset.lfo2Rate
                                 )
                             }
                             KnobView(
                                 value: $preset.lfo2Depth,
                                 range: 0...1,
-                                label: "Depth"
+                                label: "Depth",
+                                defaultValue: SynthPreset.defaultPreset.lfo2Depth
                             )
                         }
                     }
@@ -321,7 +329,7 @@ private struct MSEGPointEditor: View {
                 let px = CGFloat(pt.time) * size.width
                 let py = midY - CGFloat(pt.value) * (midY - 2)
                 let rect = CGRect(x: px - 2, y: py - 2, width: 4, height: 4)
-                let color = idx == selectedPoint ? Color.white : theme.aLFO
+                let color = idx == selectedPoint ? theme.accent : theme.aLFO
                 context.fill(Path(ellipseIn: rect), with: .color(color))
             }
         }
