@@ -41,40 +41,50 @@ public final class DSPCharacterTone: @unchecked Sendable {
     private func refreshCoeffs(mode: CharacterMode, sampleRate: Float) {
         let sr = max(22050.0, sampleRate)
         if coeffSampleRate == sr && coeffMode == mode { return }
+        if coeffMode != mode {
+            reset()
+        }
         coeffSampleRate = sr
         coeffMode = mode
-        let dt = 1.0 / sr
+        let srD = Double(sr)
         switch mode {
         case .off:
             break
         case .warm:
-            lowAlpha = min(0.99, Float(2.0 * Double.pi) * 250.0 * dt)
-            highAlpha = min(0.99, Float(2.0 * Double.pi) * 7000.0 * dt)
-            dcPole = Float(exp(-2.0 * Double.pi * 10.0 / Double(sr)))
+            lowAlpha = Float(1.0 - exp(-2.0 * Double.pi * 250.0 / srD))
+            highAlpha = Float(1.0 - exp(-2.0 * Double.pi * 7000.0 / srD))
+            dcPole = Float(exp(-2.0 * Double.pi * 10.0 / srD))
         case .bright:
-            highAlpha = min(0.99, Float(2.0 * Double.pi) * 4000.0 * dt)
+            highAlpha = Float(1.0 - exp(-2.0 * Double.pi * 4000.0 / srD))
         case .air:
-            lowAlpha = Float(1.0 - exp(-2.0 * Double.pi * 35.0 / Double(sr)))
-            highAlpha = Float(1.0 - exp(-2.0 * Double.pi * 5500.0 / Double(sr)))
+            lowAlpha = Float(1.0 - exp(-2.0 * Double.pi * 35.0 / srD))
+            highAlpha = Float(1.0 - exp(-2.0 * Double.pi * 5500.0 / srD))
         }
     }
 
     @inline(__always)
     public func process(_ input: Float, mode: CharacterMode, sampleRate: Float) -> Float {
-        guard mode != .off else { return input }
+        if mode == .off {
+            if coeffMode != .off {
+                coeffMode = .off
+                reset()
+            }
+            return input
+        }
+        let safeIn = input.isFinite ? input : 0.0
         refreshCoeffs(mode: mode, sampleRate: sampleRate)
 
         switch mode {
         case .off:
-            return input
+            return safeIn
 
         case .warm:
-            // Warm: low boost and high rolloff + soft saturation.
-            lowState += lowAlpha * (input - lowState)
-            if abs(lowState) < 1.0e-15 { lowState = 0.0 }
+            // Warm: low boost and genuine 7 kHz high rolloff + soft saturation.
+            lowState += lowAlpha * (safeIn - lowState)
+            if abs(lowState) < 1.0e-15 || !lowState.isFinite { lowState = 0.0 }
 
-            highState += highAlpha * (input - highState)
-            if abs(highState) < 1.0e-15 { highState = 0.0 }
+            highState += highAlpha * (safeIn - highState)
+            if abs(highState) < 1.0e-15 || !highState.isFinite { highState = 0.0 }
 
             let shaped = highState + lowState * 0.2
             let warmRaw = shaped + 0.08 * (shaped * shaped)
@@ -85,25 +95,25 @@ public final class DSPCharacterTone: @unchecked Sendable {
             return AudioMath.fastTanh(yFlushed)
 
         case .bright:
-            highState += highAlpha * (input - highState)
-            if abs(highState) < 1.0e-15 { highState = 0.0 }
-            let highs = input - highState
+            highState += highAlpha * (safeIn - highState)
+            if abs(highState) < 1.0e-15 || !highState.isFinite { highState = 0.0 }
+            let highs = safeIn - highState
 
-            let boosted = input + highs * 0.35
+            let boosted = safeIn + highs * 0.35
             return AudioMath.fastTanh(boosted)
 
         case .air:
             // Silky top-end air shelf (~5.5 kHz+ transition) with gentle sub-35 Hz tightening and clean soft knee.
-            lowState += lowAlpha * (input - lowState)
-            if abs(lowState) < 1.0e-15 { lowState = 0.0 }
-            let cleanIn = input - lowState * 0.35
+            lowState += lowAlpha * (safeIn - lowState)
+            if abs(lowState) < 1.0e-15 || !lowState.isFinite { lowState = 0.0 }
+            let cleanIn = safeIn - lowState * 0.35
 
             highState += highAlpha * (cleanIn - highState)
-            if abs(highState) < 1.0e-15 { highState = 0.0 }
+            if abs(highState) < 1.0e-15 || !highState.isFinite { highState = 0.0 }
             let airBand = cleanIn - highState
             let lifted = cleanIn + airBand * 0.38
             let polished = (lifted / (1.0 + 0.06 * abs(lifted))) * 1.02
-            return polished.isFinite ? polished : input
+            return polished.isFinite ? polished : safeIn
         }
     }
 }

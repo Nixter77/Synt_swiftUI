@@ -108,6 +108,7 @@ public extension SynthPreset {
         p.modMatrix = Array(p.modMatrix.prefix(Self.maxModSlots)).map { e in
             var e = e
             e.amount = f(e.amount, -4, 4, 0)
+            e.curveShape = f(e.curveShape, -1, 1, 0)
             if !ModCurve.allCases.contains(e.curve) { e.curve = .linear }
             return e
         }
@@ -234,7 +235,13 @@ public extension SynthPreset {
                 mseg.points = Array(mseg.points.prefix(DSPMSEGModel.maxPoints))
             }
             mseg.points = mseg.points
-                .map { DSPMSEGPoint(time: $0.time, value: $0.value, curve: $0.curve) }
+                .map {
+                    DSPMSEGPoint(
+                        time: f($0.time, 0, 1, 0),
+                        value: f($0.value, -1, 1, 0),
+                        curve: f($0.curve, -1, 1, 0)
+                    )
+                }
                 .sorted { $0.time < $1.time }
             let lastPoint = mseg.points.count - 1
             if lastPoint < 0 {
@@ -247,6 +254,10 @@ public extension SynthPreset {
                 }
                 if let index = mseg.loopEndIndex {
                     mseg.loopEndIndex = min(max(0, index), lastPoint)
+                }
+                if let start = mseg.loopStartIndex, let end = mseg.loopEndIndex, start > end {
+                    mseg.loopStartIndex = end
+                    mseg.loopEndIndex = start
                 }
                 if let index = mseg.sustainIndex {
                     mseg.sustainIndex = min(max(0, index), lastPoint)
@@ -283,6 +294,21 @@ public extension SynthPreset {
         p.reverbPreDelayMs = f(p.reverbPreDelayMs, 0, 80, 0)
         p.reverbModulation = f(p.reverbModulation, 0, 1, 0)
         p.delayModulation = f(p.delayModulation, 0, 1, 0)
+        p.mpePitchBendRange = f(p.mpePitchBendRange, 0, 96, 48)
+        p.mpeMemberChannelCount = i(p.mpeMemberChannelCount, 0, 15)
+        if !MPEZone.allCases.contains(p.mpeZone) { p.mpeZone = .lower }
+        if let wtName = p.userWavetableName {
+            let cleaned = wtName
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .filter { !$0.isNewline && !($0.unicodeScalars.allSatisfy { CharacterSet.controlCharacters.contains($0) }) }
+            p.userWavetableName = cleaned.isEmpty ? nil : String(cleaned.prefix(80))
+        }
+        if let wtData = p.userWavetableData {
+            if wtData.count > Wavetable.maxSerializedBytes || Wavetable.deserialize(from: wtData) == nil {
+                p.userWavetableData = nil
+                p.userWavetableName = nil
+            }
+        }
         return p
     }
 

@@ -42,10 +42,12 @@ public final class AtomicMeteringState: @unchecked Sendable {
     private let stereoReadIndex = Atomic<Int>(3)
     private let phaseCorrelationBits = Atomic<UInt32>(Float(1.0).bitPattern)
     private let hasStereoScopeBits = Atomic<Bool>(false)
+    private let sampleRateBits = Atomic<UInt64>(Double(44_100.0).bitPattern)
 
     public init(bufferSize: Int = defaultScopeBufferSize) {
-        self.scopeBufferSize = bufferSize
-        let total = ringSlotCount * bufferSize
+        let safeSize = max(1, bufferSize)
+        self.scopeBufferSize = safeSize
+        let total = ringSlotCount * safeSize
         rawStorage = .allocate(capacity: total)
         rawStorage.initialize(repeating: 0.0, count: total)
         slotEpoch = .allocate(capacity: ringSlotCount)
@@ -122,6 +124,18 @@ public final class AtomicMeteringState: @unchecked Sendable {
         playedVelocityBits.store(value.bitPattern, ordering: .relaxed)
     }
 
+    @inline(__always)
+    public func setSampleRate(_ value: Double) {
+        guard value.isFinite, value > 0 else { return }
+        sampleRateBits.store(value.bitPattern, ordering: .relaxed)
+    }
+
+    @inline(__always)
+    public func getSampleRate() -> Double {
+        let sr = Double(bitPattern: sampleRateBits.load(ordering: .relaxed))
+        return (sr.isFinite && sr > 0) ? sr : 44_100.0
+    }
+
     public func writeScopeBuffer(_ data: UnsafeBufferPointer<Float>) {
         // A short copy would leave a stale tail and publish a torn frame.
         guard data.count >= scopeBufferSize, let base = data.baseAddress else { return }
@@ -137,7 +151,8 @@ public final class AtomicMeteringState: @unchecked Sendable {
 
         let epochPtr = slotEpoch + currentWrite
         let epoch = epochPtr.pointee.load(ordering: .relaxed)
-        epochPtr.pointee.store(epoch &+ 1, ordering: .releasing)
+        epochPtr.pointee.store(epoch &+ 1, ordering: .relaxed)
+        atomicMemoryFence(ordering: .releasing)
 
         let dest = rawStorage + currentWrite * scopeBufferSize
         dest.update(from: base, count: scopeBufferSize)
@@ -158,28 +173,6 @@ public final class AtomicMeteringState: @unchecked Sendable {
               let baseL = left.baseAddress,
               let baseR = right.baseAddress else { return }
 
-        // Compute Pearson correlation: sum(L*R) / sqrt(sum(L^2) * sum(R^2)), defaulting to 1.0 on silence/non-finite.
-        var sumLR: Double = 0
-        var sumL2: Double = 0
-        var sumR2: Double = 0
-        for i in 0..<scopeBufferSize {
-            let l = Double(baseL[i])
-            let r = Double(baseR[i])
-            sumLR += l * r
-            sumL2 += l * l
-            sumR2 += r * r
-        }
-        let denom = sqrt(sumL2 * sumR2)
-        let correlation: Float
-        if denom > 1e-12 && denom.isFinite && sumLR.isFinite {
-            let c = sumLR / denom
-            correlation = c.isFinite ? Float(max(-1.0, min(1.0, c))) : 1.0
-        } else {
-            correlation = 1.0
-        }
-        phaseCorrelationBits.store(correlation.bitPattern, ordering: .relaxed)
-        hasStereoScopeBits.store(true, ordering: .releasing)
-
         let currentWrite = stereoWriteIndex.load(ordering: .relaxed)
         let nextWrite = (currentWrite + 1) % ringSlotCount
 
@@ -190,7 +183,8 @@ public final class AtomicMeteringState: @unchecked Sendable {
 
         let epochPtr = stereoSlotEpoch + currentWrite
         let epoch = epochPtr.pointee.load(ordering: .relaxed)
-        epochPtr.pointee.store(epoch &+ 1, ordering: .releasing)
+        epochPtr.pointee.store(epoch &+ 1, ordering: .relaxed)
+        atomicMemoryFence(ordering: .releasing)
 
         let destL = stereoStorageL + currentWrite * scopeBufferSize
         let destR = stereoStorageR + currentWrite * scopeBufferSize
@@ -199,6 +193,7 @@ public final class AtomicMeteringState: @unchecked Sendable {
 
         epochPtr.pointee.store(epoch &+ 2, ordering: .releasing)
         stereoWriteIndex.store(nextWrite, ordering: .releasing)
+        hasStereoScopeBits.store(true, ordering: .releasing)
     }
 
     public func writeStereoScopeBuffer(left: [Float], right: [Float]) {
@@ -261,30 +256,43 @@ public final class AtomicMeteringState: @unchecked Sendable {
         Float(bitPattern: playedVelocityBits.load(ordering: .relaxed))
     }
 
-    public func readScopeBuffer() -> [Float] {
+    public func readScopeBuffer(into out: inout [Float]) {
+        if out.count != scopeBufferSize {
+            out = Array(repeating: 0, count: scopeBufferSize)
+        }
         for _ in 0..<4 {
             let latestWrite = (writeIndex.load(ordering: .acquiring) + ringSlotCount - 1) % ringSlotCount
-            let e1 = (slotEpoch + latestWrite).pointee.load(ordering: .acquiring)
+            let epochPtr = slotEpoch + latestWrite
+            let e1 = epochPtr.pointee.load(ordering: .acquiring)
             if e1 & 1 == 1 { continue }
             readIndex.store(latestWrite, ordering: .releasing)
             let src = rawStorage + latestWrite * scopeBufferSize
-            let frame = Array(UnsafeBufferPointer(start: src, count: scopeBufferSize))
-            let e2 = (slotEpoch + latestWrite).pointee.load(ordering: .acquiring)
-            if e1 == e2 { return frame }
+            out.withUnsafeMutableBufferPointer { dst in
+                if let base = dst.baseAddress {
+                    base.update(from: src, count: scopeBufferSize)
+                }
+            }
+            atomicMemoryFence(ordering: .acquiring)
+            let e2 = epochPtr.pointee.load(ordering: .relaxed)
+            if e1 == e2 { return }
         }
-        return Array(repeating: 0, count: scopeBufferSize)
+        for i in 0..<out.count { out[i] = 0 }
+    }
+
+    public func readScopeBuffer() -> [Float] {
+        var frame = Array(repeating: Float(0), count: scopeBufferSize)
+        readScopeBuffer(into: &frame)
+        return frame
     }
 
     public var hasStereoScopeData: Bool {
         hasStereoScopeBits.load(ordering: .acquiring)
     }
 
-    @inline(__always)
+    /// Computes Pearson stereo correlation on the caller's thread (off the audio thread)
+    /// from the latest completed stereo scope frame, defaulting to 1.0 on silence/non-finite.
     public func getPhaseCorrelation() -> Float {
-        Float(bitPattern: phaseCorrelationBits.load(ordering: .relaxed))
-    }
-
-    public func readStereoScopeBuffer() -> (left: [Float], right: [Float]) {
+        guard hasStereoScopeData else { return 1.0 }
         for _ in 0..<4 {
             let latestWrite = (stereoWriteIndex.load(ordering: .acquiring) + ringSlotCount - 1) % ringSlotCount
             let epochPtr = stereoSlotEpoch + latestWrite
@@ -293,14 +301,62 @@ public final class AtomicMeteringState: @unchecked Sendable {
             stereoReadIndex.store(latestWrite, ordering: .releasing)
             let srcL = stereoStorageL + latestWrite * scopeBufferSize
             let srcR = stereoStorageR + latestWrite * scopeBufferSize
-            let frameL = Array(UnsafeBufferPointer(start: srcL, count: scopeBufferSize))
-            let frameR = Array(UnsafeBufferPointer(start: srcR, count: scopeBufferSize))
-            let e2 = epochPtr.pointee.load(ordering: .acquiring)
-            if e1 == e2 { return (left: frameL, right: frameR) }
+            var sumLR: Double = 0
+            var sumL2: Double = 0
+            var sumR2: Double = 0
+            for i in 0..<scopeBufferSize {
+                let l = Double(srcL[i])
+                let r = Double(srcR[i])
+                sumLR += l * r
+                sumL2 += l * l
+                sumR2 += r * r
+            }
+            atomicMemoryFence(ordering: .acquiring)
+            let e2 = epochPtr.pointee.load(ordering: .relaxed)
+            if e1 == e2 {
+                let denom = sqrt(sumL2 * sumR2)
+                let correlation: Float
+                if denom > 1e-12 && denom.isFinite && sumLR.isFinite {
+                    let c = sumLR / denom
+                    correlation = c.isFinite ? Float(max(-1.0, min(1.0, c))) : 1.0
+                } else {
+                    correlation = 1.0
+                }
+                phaseCorrelationBits.store(correlation.bitPattern, ordering: .relaxed)
+                return correlation
+            }
         }
-        return (
-            left: Array(repeating: 0, count: scopeBufferSize),
-            right: Array(repeating: 0, count: scopeBufferSize)
-        )
+        return Float(bitPattern: phaseCorrelationBits.load(ordering: .relaxed))
+    }
+
+    public func readStereoScopeBuffer(left outL: inout [Float], right outR: inout [Float]) {
+        if outL.count != scopeBufferSize { outL = Array(repeating: 0, count: scopeBufferSize) }
+        if outR.count != scopeBufferSize { outR = Array(repeating: 0, count: scopeBufferSize) }
+        for _ in 0..<4 {
+            let latestWrite = (stereoWriteIndex.load(ordering: .acquiring) + ringSlotCount - 1) % ringSlotCount
+            let epochPtr = stereoSlotEpoch + latestWrite
+            let e1 = epochPtr.pointee.load(ordering: .acquiring)
+            if e1 & 1 == 1 { continue }
+            stereoReadIndex.store(latestWrite, ordering: .releasing)
+            let srcL = stereoStorageL + latestWrite * scopeBufferSize
+            let srcR = stereoStorageR + latestWrite * scopeBufferSize
+            outL.withUnsafeMutableBufferPointer { dst in
+                if let base = dst.baseAddress { base.update(from: srcL, count: scopeBufferSize) }
+            }
+            outR.withUnsafeMutableBufferPointer { dst in
+                if let base = dst.baseAddress { base.update(from: srcR, count: scopeBufferSize) }
+            }
+            atomicMemoryFence(ordering: .acquiring)
+            let e2 = epochPtr.pointee.load(ordering: .relaxed)
+            if e1 == e2 { return }
+        }
+        for i in 0..<outL.count { outL[i] = 0; outR[i] = 0 }
+    }
+
+    public func readStereoScopeBuffer() -> (left: [Float], right: [Float]) {
+        var frameL = Array(repeating: Float(0), count: scopeBufferSize)
+        var frameR = Array(repeating: Float(0), count: scopeBufferSize)
+        readStereoScopeBuffer(left: &frameL, right: &frameR)
+        return (left: frameL, right: frameR)
     }
 }

@@ -43,16 +43,34 @@ public final class Distortion {
         }
     }
 
-    // Dual-channel tone + DC state (stereo-safe)
+    // Dual-channel tone + DC + bitcrusher state (stereo-safe)
+    private var sampleRate: Float = 44_100.0
+    private var dcPole: Float = 0.998576 // exp(-2*pi*10/44100)
+    private var toneHighAlpha: Float = 0.258 // 1 - exp(-2*pi*2100/44100)
     private var lowpassL: Float = 0
     private var lowpassR: Float = 0
     private var highpassL: Float = 0
     private var highpassR: Float = 0
     private var dcXL: Float = 0, dcYL: Float = 0
     private var dcXR: Float = 0, dcYR: Float = 0
-    private var holdSample: Float = 0
-    private var holdCounter: Int = 0
+    private var holdSampleL: Float = 0
+    private var holdSampleR: Float = 0
+    private var holdCounterL: Int = 0
+    private var holdCounterR: Int = 0
     private var channelToggle = false // alternate for mono process() callers
+
+    // 3-sample dry alignment delay to match the 11-tap half-band FIR (~3 sample group delay)
+    private struct DryAlign3 {
+        var d0: Float = 0, d1: Float = 0, d2: Float = 0
+        @inline(__always) mutating func step(_ x: Float) -> Float {
+            let out = d2
+            d2 = d1; d1 = d0; d0 = x
+            return out
+        }
+        mutating func reset() { d0 = 0; d1 = 0; d2 = 0 }
+    }
+    private var dryDelayL = DryAlign3()
+    private var dryDelayR = DryAlign3()
 
     // 2x Oversampling state (value-type FIR storage — zero heap indirection or bounds checks)
     private struct OversampleFIR {
@@ -83,7 +101,16 @@ public final class Distortion {
     private var cachedSoftClipDrive: Float = -1
     private var cachedSoftClipNorm: Float = 0.78566235 // max(0.35, tanh(0.7 * (1 + 0.35 * 3)))
 
-    public init() {}
+    public init(sampleRate: Float = 44_100.0) {
+        setSampleRate(sampleRate)
+    }
+
+    public func setSampleRate(_ rate: Float) {
+        let sr = max(8_000.0, rate)
+        sampleRate = sr
+        dcPole = Float(exp(-2.0 * Double.pi * 10.0 / Double(sr)))
+        toneHighAlpha = Float(1.0 - exp(-2.0 * Double.pi * 2100.0 / Double(sr)))
+    }
 
     @inline(__always)
     public func process(_ input: Float) -> Float {
@@ -98,7 +125,10 @@ public final class Distortion {
                 dcX: &dcXL,
                 dcY: &dcYL,
                 prevInput: &prevInputL,
-                fir: &firL
+                fir: &firL,
+                dryDelay: &dryDelayL,
+                holdSample: &holdSampleL,
+                holdCounter: &holdCounterL
             )
         } else {
             channelToggle = false
@@ -109,7 +139,10 @@ public final class Distortion {
                 dcX: &dcXR,
                 dcY: &dcYR,
                 prevInput: &prevInputR,
-                fir: &firR
+                fir: &firR,
+                dryDelay: &dryDelayR,
+                holdSample: &holdSampleR,
+                holdCounter: &holdCounterR
             )
         }
     }
@@ -125,7 +158,10 @@ public final class Distortion {
             dcX: &dcXL,
             dcY: &dcYL,
             prevInput: &prevInputL,
-            fir: &firL
+            fir: &firL,
+            dryDelay: &dryDelayL,
+            holdSample: &holdSampleL,
+            holdCounter: &holdCounterL
         )
         let r = processChannel(
             inputR,
@@ -134,19 +170,22 @@ public final class Distortion {
             dcX: &dcXR,
             dcY: &dcYR,
             prevInput: &prevInputR,
-            fir: &firR
+            fir: &firR,
+            dryDelay: &dryDelayR,
+            holdSample: &holdSampleR,
+            holdCounter: &holdCounterR
         )
         return (l, r)
     }
 
     @inline(__always)
-    private func shape(_ input: Float) -> Float {
+    private func shape(_ input: Float, holdSample: inout Float, holdCounter: inout Int) -> Float {
         switch type {
         case .softClip:       return processSoftClip(input)
         case .hardClip:       return processHardClip(input)
         case .tubeSaturation: return processTube(input)
         case .tapeSaturation: return processTape(input)
-        case .bitcrusher:     return processBitcrush(input)
+        case .bitcrusher:     return processBitcrush(input, holdSample: &holdSample, holdCounter: &holdCounter)
         case .wavefolder:     return processWavefold(input)
         }
     }
@@ -159,22 +198,29 @@ public final class Distortion {
         dcX: inout Float,
         dcY: inout Float,
         prevInput: inout Float,
-        fir: inout OversampleFIR
+        fir: inout OversampleFIR,
+        dryDelay: inout DryAlign3,
+        holdSample: inout Float,
+        holdCounter: inout Int
     ) -> Float {
         guard enabled && mix > 0.001 else { return input }
         guard input.isFinite else { return 0 }
 
+        let drySignal: Float
         var wet: Float
-        if oversampling {
+        // Bitcrusher intentionally steps sample-and-hold at native 1x rate (never double-stepped via 2x OS).
+        if oversampling && type != .bitcrusher {
             let x0 = 0.5 * (prevInput + input)
             let x1 = input
             prevInput = input
 
-            let y0 = shape(x0)
-            let y1 = shape(x1)
+            let y0 = shape(x0, holdSample: &holdSample, holdCounter: &holdCounter)
+            let y1 = shape(x1, holdSample: &holdSample, holdCounter: &holdCounter)
             wet = fir.step(y0: y0, y1: y1)
+            drySignal = dryDelay.step(input)
         } else {
-            wet = shape(input)
+            wet = shape(input, holdSample: &holdSample, holdCounter: &holdCounter)
+            drySignal = input
         }
 
         if !wet.isFinite { wet = 0 }
@@ -184,8 +230,8 @@ public final class Distortion {
         wet = applyTone(wet, lp: &lp, hp: &hp)
         wet = max(-1.2, min(1.2, wet))
 
-        let out = input * (1.0 - mix) + wet * mix
-        return out.isFinite ? out : input
+        let out = drySignal * (1.0 - mix) + wet * mix
+        return out.isFinite ? out : drySignal
     }
 
     // MARK: - Waveshapers (mild drive, unit-ish peak)
@@ -239,13 +285,14 @@ public final class Distortion {
     }
 
     @inline(__always)
-    private func processBitcrush(_ input: Float) -> Float {
-        // Milder: 12→6 bits, hold 1→8 samples (was 16→4 bits / 32 hold = harsh digital trash)
+    private func processBitcrush(_ input: Float, holdSample: inout Float, holdCounter: inout Int) -> Float {
+        // Milder: 12→6 bits, hold 1→8 samples scaled by sampleRate (stereo-independent per channel)
         let bits = max(6, Int(12.0 - drive * 6.0))
         let levels = Float(1 << bits)
         let quantized = floor(input * levels + 0.5) / levels
 
-        let holdLength = max(1, Int(1.0 + drive * 7.0))
+        let srScale = max(0.5, sampleRate / 44_100.0)
+        let holdLength = max(1, Int(((1.0 + drive * 7.0) * srScale).rounded()))
         holdCounter += 1
         if holdCounter >= holdLength {
             holdCounter = 0
@@ -269,26 +316,33 @@ public final class Distortion {
 
     @inline(__always)
     private func applyTone(_ input: Float, lp: inout Float, hp: inout Float) -> Float {
-        if tone < 0.48 {
-            // Darken
-            let cutoff = 0.08 + tone * 1.5
-            lp = lp + cutoff * (input - lp)
-            return lp
-        } else if tone > 0.52 {
-            // Brighten gently (old *2 boost could clip)
-            let amount = (tone - 0.5) * 2.0
-            let cutoff: Float = 0.04
-            hp = hp + cutoff * (input - hp)
+        // Always update filter states smoothly so sweeping across tone = 0.5 never clicks.
+        let t = max(0.0, min(1.0, tone))
+        let lpAlpha = min(0.95, max(0.02, (0.08 + min(t, 0.5) * 1.5) * (44_100.0 / sampleRate)))
+        lp += lpAlpha * (input - lp)
+        if abs(lp) < 1.0e-15 || !lp.isFinite { lp = 0 }
+
+        hp += toneHighAlpha * (input - hp)
+        if abs(hp) < 1.0e-15 || !hp.isFinite { hp = 0 }
+
+        if t < 0.5 {
+            // Smooth crossfade from darkened LP (t=0) to flat (t=0.5)
+            let darkAmt = (0.5 - t) * 2.0
+            return input + (lp - input) * darkAmt
+        } else if t > 0.5 {
+            // Smooth high-shelf lift above 2.1 kHz
+            let brightAmt = (t - 0.5) * 2.0
             let high = input - hp
-            return input + high * amount * 0.6
+            return input + high * brightAmt * 0.6
         }
         return input
     }
 
     @inline(__always)
     private func dcBlock(_ x: Float, x1: inout Float, y1: inout Float) -> Float {
-        // y = x - x_prev + R * y_prev, R≈0.995 @ 44.1k
-        let y = x - x1 + 0.995 * y1
+        // Sample-rate-scaled 10 Hz DC blocker
+        var y = x - x1 + dcPole * y1
+        if !y.isFinite || abs(y) < 1.0e-15 { y = 0 }
         x1 = x
         y1 = y
         return y
@@ -298,13 +352,15 @@ public final class Distortion {
         lowpassL = 0; lowpassR = 0
         highpassL = 0; highpassR = 0
         dcXL = 0; dcYL = 0; dcXR = 0; dcYR = 0
-        holdSample = 0
-        holdCounter = 0
+        holdSampleL = 0; holdSampleR = 0
+        holdCounterL = 0; holdCounterR = 0
         channelToggle = false
         prevInputL = 0
         prevInputR = 0
         firL.reset()
         firR.reset()
+        dryDelayL.reset()
+        dryDelayR.reset()
     }
 
     /// Kept for tests that inspect compensation philosophy (now baked into shapers).

@@ -28,6 +28,10 @@ struct ThemeSlider: View {
     var range: ClosedRange<Float>
     var step: Float? = nil
     @Environment(\.theme) private var theme
+    @Environment(\.patchHistory) private var patchHistory
+    @State private var isDragging = false
+
+    private var activeHistory: PatchHistoryManager { patchHistory ?? PatchHistoryManager.shared }
 
     var body: some View {
         GeometryReader { geo in
@@ -53,15 +57,25 @@ struct ThemeSlider: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { gesture in
-                        apply(x: gesture.location.x, width: width)
+                        if !isDragging {
+                            isDragging = true
+                            activeHistory.onDragStart()
+                        }
+                        apply(x: gesture.location.x, thumb: thumb, travel: travel)
+                    }
+                    .onEnded { _ in
+                        if isDragging {
+                            isDragging = false
+                            activeHistory.onDragEnd()
+                        }
                     }
             )
         }
         .frame(height: 20)
     }
 
-    private func apply(x: CGFloat, width: CGFloat) {
-        let t = min(1, max(0, x / width))
+    private func apply(x: CGFloat, thumb: CGFloat, travel: CGFloat) {
+        let t = min(1, max(0, (x - thumb * 0.5) / travel))
         var next = range.lowerBound + Float(t) * (range.upperBound - range.lowerBound)
         if let step, step > 0 {
             next = (next / step).rounded() * step
@@ -142,6 +156,10 @@ struct ThemeSegmented<T: Hashable>: View {
 
     private func textColor(_ selected: Bool) -> Color {
         guard selected else { return theme.textDim }
-        return theme.id == .studio ? theme.bg : theme.text
+        switch theme.id {
+        case .studio: return theme.bg
+        case .retro: return theme.card
+        case .baseline: return theme.text
+        }
     }
 }

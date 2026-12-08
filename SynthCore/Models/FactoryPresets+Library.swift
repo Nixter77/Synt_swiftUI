@@ -715,7 +715,7 @@ public extension SynthPreset {
         p.filterType = .formant
         p.filterCutoff = 1350
         p.filterResonance = 0.10
-        p.filterVowel = 0.40
+        p.filterVowel = 0.80
         p.lfoEnabled = true
         p.lfoRate = 0.12
         p.lfoStereoPhase = 135
@@ -725,7 +725,7 @@ public extension SynthPreset {
         p.chorusMix = 0.15
         p.sceneHPFEnabled = true
         p.sceneHPFFrequency = 95
-        p.masterVolume = 0.35
+        p.masterVolume = 0.40
         p.character = .warm
         p.filter2Routing = .parallel
         p.filter2Type = .lowPass

@@ -44,6 +44,7 @@ extension AudioEngine {
     func resetVoiceToneBanks(at index: Int) {
         voiceDual[index].reset()
         voiceFormant[index].reset()
+        voiceComb[index].reset()
     }
 
     /// Render stopped (AU allocate/deallocate). Voices, pedal, schedule, parser
@@ -71,6 +72,9 @@ extension AudioEngine {
         characterToneL.reset()
         characterToneR.reset()
         sceneHPF.reset()
+        for i in 0..<AudioEngine.maxVoices {
+            voiceComb[i].reset()
+        }
         sendFadeA = 0
         sendFadeB = 0
         lastRenderedSampleL = 0
@@ -140,17 +144,25 @@ extension AudioEngine {
     }
 
     public func render(frames: Int, into audioBufferList: UnsafeMutablePointer<AudioBufferList>) {
-        let frames = max(0, frames)
+        var frames = max(0, frames)
         guard frames > 0 else { return }
         let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
+        let floatSize = MemoryLayout<Float>.size
         let left: UnsafeMutablePointer<Float>?
         let right: UnsafeMutablePointer<Float>?
         if abl.count >= 2,
            let bufL = abl[0].mData?.assumingMemoryBound(to: Float.self),
            let bufR = abl[1].mData?.assumingMemoryBound(to: Float.self) {
+            let capL = Int(abl[0].mDataByteSize) / floatSize
+            let capR = Int(abl[1].mDataByteSize) / floatSize
+            frames = min(frames, min(capL, capR))
+            guard frames > 0 else { return }
             left = bufL
             right = bufR
         } else if abl.count >= 1, let buf = abl[0].mData?.assumingMemoryBound(to: Float.self) {
+            let cap = Int(abl[0].mDataByteSize) / floatSize
+            frames = min(frames, cap)
+            guard frames > 0 else { return }
             left = buf
             right = nil
         } else {
@@ -191,33 +203,41 @@ extension AudioEngine {
         midiScheduleCount = 0
     }
 
+    /// Audio thread. Recomputes all tempo-synced DSP rates from `cachedBPM`.
+    @inline(__always)
+    func refreshTempoSyncedRatesRT() {
+        if cachedLfoTempoSync {
+            let rate = cachedLfoSyncDivision.frequency(bpm: cachedBPM)
+            lfo.rate = rate
+            ccLfoRateTarget = rate
+        }
+        if cachedLfo2TempoSync {
+            lfo2.rate = cachedLfo2SyncDivision.frequency(bpm: cachedBPM)
+        }
+        if cachedDelayTempoSync && (cachedDelayPingPong || rendersAllDelayInDSP) {
+            let dur = cachedDelaySyncDivision.duration(bpm: cachedBPM)
+            pingPongDelay.delayTime = max(0.001, min(2, dur))
+        }
+        if cachedPerlinTempoSync {
+            cachedPerlinHz = cachedPerlinDivision.frequency(bpm: cachedBPM)
+        }
+        if cachedChorusFlanger && cachedChorusFlangerSync {
+            dspChorus.rate = cachedChorusFlangerDivision.frequency(bpm: cachedBPM)
+        }
+    }
+
     /// Audio thread. Host tempo updates the render cache only. `preset.bpm` stays
     /// on the main thread. Apple Delay is a graph object and is left at the
     /// preset tempo; the DSP ping-pong delay follows the host.
     func adoptHostContext(tempo: Double?, transportMoving: Bool?, beatPosition: Double? = nil) {
-        if let tempo, tempo >= 20, tempo <= 400 {
+        if let tempo, tempo.isFinite, tempo >= 20, tempo <= 400 {
             cachedBPM = Float(tempo)
-            if cachedLfoTempoSync {
-                lfo.rate = cachedLfoSyncDivision.frequency(bpm: cachedBPM)
-            }
-            if cachedLfo2TempoSync {
-                lfo2.rate = cachedLfo2SyncDivision.frequency(bpm: cachedBPM)
-            }
-            if cachedDelayTempoSync && (cachedDelayPingPong || rendersAllDelayInDSP) {
-                let dur = cachedDelaySyncDivision.duration(bpm: cachedBPM)
-                pingPongDelay.delayTime = max(0.001, min(2, dur))
-            }
-            if cachedPerlinTempoSync {
-                cachedPerlinHz = cachedPerlinDivision.frequency(bpm: cachedBPM)
-            }
-            if cachedChorusFlanger && cachedChorusFlangerSync {
-                dspChorus.rate = cachedChorusFlangerDivision.frequency(bpm: cachedBPM)
-            }
+            refreshTempoSyncedRatesRT()
         }
         if let transportMoving {
             hostTransportMoving = transportMoving
         }
-        if let beatPosition {
+        if let beatPosition, beatPosition.isFinite {
             cachedHostBeatPosition = beatPosition
             tranceHostBeat = beatPosition
             tranceHostLocked = true

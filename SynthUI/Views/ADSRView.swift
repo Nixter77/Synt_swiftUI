@@ -46,10 +46,10 @@ struct ADSRView: View {
                 .appleInset()
 
                 HStack(spacing: 8) {
-                    KnobView(value: $preset.attack, range: 0.001...2.0, label: "Attack", format: "%.2fs")
-                    KnobView(value: $preset.decay, range: 0.001...2.0, label: "Decay", format: "%.2fs")
-                    KnobView(value: $preset.sustain, range: 0...1, label: "Sustain", format: "%.0f%%")
-                    KnobView(value: $preset.release, range: 0.001...3.0, label: "Release", format: "%.2fs")
+                    KnobView(value: $preset.attack, range: 0.001...2.0, label: "Attack", format: "%.2fs", target: .attack, defaultValue: SynthPreset.defaultPreset.attack)
+                    KnobView(value: $preset.decay, range: 0.001...2.0, label: "Decay", format: "%.2fs", target: .decay, defaultValue: SynthPreset.defaultPreset.decay)
+                    KnobView(value: $preset.sustain, range: 0...1, label: "Sustain", format: "%.0f%%", target: .sustain, defaultValue: SynthPreset.defaultPreset.sustain)
+                    KnobView(value: $preset.release, range: 0.001...3.0, label: "Release", format: "%.2fs", target: .release, defaultValue: SynthPreset.defaultPreset.release)
                 }
 
                 velocityRow
@@ -80,10 +80,10 @@ struct ADSRView: View {
                 .appleInset()
 
                 HStack(spacing: 8) {
-                    KnobView(value: $preset.filterAttack, range: 0.001...2.0, label: "Attack", format: "%.2fs", target: .filterAttack)
-                    KnobView(value: $preset.filterDecay, range: 0.001...2.0, label: "Decay", format: "%.2fs", target: .filterDecay)
-                    KnobView(value: $preset.filterSustain, range: 0...1, label: "Sustain", format: "%.0f%%", target: .filterSustain)
-                    KnobView(value: $preset.filterRelease, range: 0.001...3.0, label: "Release", format: "%.2fs", target: .filterRelease)
+                    KnobView(value: $preset.filterAttack, range: 0.001...2.0, label: "Attack", format: "%.2fs", target: .filterAttack, defaultValue: SynthPreset.defaultPreset.filterAttack)
+                    KnobView(value: $preset.filterDecay, range: 0.001...2.0, label: "Decay", format: "%.2fs", target: .filterDecay, defaultValue: SynthPreset.defaultPreset.filterDecay)
+                    KnobView(value: $preset.filterSustain, range: 0...1, label: "Sustain", format: "%.0f%%", target: .filterSustain, defaultValue: SynthPreset.defaultPreset.filterSustain)
+                    KnobView(value: $preset.filterRelease, range: 0.001...3.0, label: "Release", format: "%.2fs", target: .filterRelease, defaultValue: SynthPreset.defaultPreset.filterRelease)
                 }
 
                 timingRow(
@@ -140,25 +140,13 @@ struct ADSRView: View {
 
     @ViewBuilder
     private var velocityGraph: some View {
-        if let metering {
-            TimelineView(.periodic(from: .now, by: 1.0 / 15.0)) { _ in
-                VelocityCurveGraph(
-                    curve: preset.velocityCurve,
-                    toVolume: preset.velocityToVolume,
-                    rangeDb: preset.velocityRangeDb,
-                    curveShape: preset.velocityCurveShape,
-                    played: metering.getPlayedVelocity()
-                )
-            }
-        } else {
-            VelocityCurveGraph(
-                curve: preset.velocityCurve,
-                toVolume: preset.velocityToVolume,
-                rangeDb: preset.velocityRangeDb,
-                curveShape: preset.velocityCurveShape,
-                played: 0
-            )
-        }
+        VelocityCurveGraph(
+            curve: preset.velocityCurve,
+            toVolume: preset.velocityToVolume,
+            rangeDb: preset.velocityRangeDb,
+            curveShape: preset.velocityCurveShape,
+            metering: metering
+        )
     }
 
     private func timingRow(
@@ -195,57 +183,87 @@ struct ADSRView: View {
     }
 }
 
-/// Amp law from velocity 0 to 1, with a dot at the last touch-shaped velocity.
+/// Amp law from velocity 0 to 1, with an isolated 15 Hz dot overlay at the last touch-shaped velocity.
 struct VelocityCurveGraph: View {
     @Environment(\.theme) private var theme
     let curve: VelocityCurve
     let toVolume: Float
     let rangeDb: Float
     let curveShape: Float
-    let played: Float
+    var played: Float = 0
+    var metering: AtomicMeteringState? = nil
 
     var body: some View {
-        Canvas { context, size in
-            var refPath = Path()
-            refPath.move(to: CGPoint(x: 0, y: size.height))
-            refPath.addLine(to: CGPoint(x: size.width, y: 0))
-            context.stroke(
-                refPath,
-                with: .color(theme.border.opacity(0.35)),
-                style: StrokeStyle(lineWidth: 0.6, dash: [2, 2])
-            )
-
-            var path = Path()
-            var fillPath = Path()
-            fillPath.move(to: CGPoint(x: 0, y: size.height))
-            let steps = 32
-            for i in 0...steps {
-                let v = Float(i) / Float(steps)
-                let gain = AudioEngine.legacyVelocityGain(
-                    velocity: v,
-                    curve: curve,
-                    toVolume: toVolume,
-                    rangeDb: rangeDb,
-                    curveShape: curveShape
+        ZStack {
+            // Static curve redrawn only when velocity curve parameters change.
+            Canvas { context, size in
+                var refPath = Path()
+                refPath.move(to: CGPoint(x: 0, y: size.height))
+                refPath.addLine(to: CGPoint(x: size.width, y: 0))
+                context.stroke(
+                    refPath,
+                    with: .color(theme.border.opacity(0.35)),
+                    style: StrokeStyle(lineWidth: 0.6, dash: [2, 2])
                 )
-                let point = CGPoint(x: CGFloat(v) * size.width, y: yPosition(gain, height: size.height))
-                if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
-                fillPath.addLine(to: point)
+
+                var path = Path()
+                var fillPath = Path()
+                fillPath.move(to: CGPoint(x: 0, y: size.height))
+                let steps = 32
+                for i in 0...steps {
+                    let v = Float(i) / Float(steps)
+                    let gain = AudioEngine.legacyVelocityGain(
+                        velocity: v,
+                        curve: curve,
+                        toVolume: toVolume,
+                        rangeDb: rangeDb,
+                        curveShape: curveShape
+                    )
+                    let point = CGPoint(x: CGFloat(v) * size.width, y: yPosition(gain, height: size.height))
+                    if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                    fillPath.addLine(to: point)
+                }
+                fillPath.addLine(to: CGPoint(x: size.width, y: size.height))
+                fillPath.closeSubpath()
+
+                context.fill(
+                    fillPath,
+                    with: .linearGradient(
+                        Gradient(colors: [theme.aEnv.opacity(0.18), theme.aEnv.opacity(0.02)]),
+                        startPoint: CGPoint(x: 0, y: 0),
+                        endPoint: CGPoint(x: 0, y: size.height)
+                    )
+                )
+                context.stroke(path, with: .color(theme.aEnv), lineWidth: 1.5)
             }
-            fillPath.addLine(to: CGPoint(x: size.width, y: size.height))
-            fillPath.closeSubpath()
 
-            context.fill(
-                fillPath,
-                with: .linearGradient(
-                    Gradient(colors: [theme.aEnv.opacity(0.18), theme.aEnv.opacity(0.02)]),
-                    startPoint: CGPoint(x: 0, y: 0),
-                    endPoint: CGPoint(x: 0, y: size.height)
-                )
-            )
-            context.stroke(path, with: .color(theme.aEnv), lineWidth: 1.5)
+            // Lightweight live dot overlay (15 Hz when metering is attached).
+            if let metering {
+                TimelineView(.periodic(from: .now, by: 1.0 / 15.0)) { _ in
+                    dotCanvas(velocity: metering.getPlayedVelocity())
+                }
+                .allowsHitTesting(false)
+            } else {
+                dotCanvas(velocity: played)
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(height: 28)
+        .background(
+            RoundedRectangle(cornerRadius: theme.rSmall)
+                .fill(theme.scopeBg)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: theme.rSmall))
+        .overlay(
+            RoundedRectangle(cornerRadius: theme.rSmall)
+                .stroke(theme.border.opacity(0.7), lineWidth: 0.75)
+        )
+        .accessibilityIdentifier("velSensGraph")
+    }
 
-            let clamped = min(1, max(0, played))
+    private func dotCanvas(velocity: Float) -> some View {
+        Canvas { context, size in
+            let clamped = min(1, max(0, velocity))
             let dotGain = AudioEngine.legacyVelocityGain(
                 velocity: clamped,
                 curve: curve,
@@ -260,17 +278,6 @@ struct VelocityCurveGraph: View {
             let rect = CGRect(x: dot.x - 2.5, y: dot.y - 2.5, width: 5, height: 5)
             context.fill(Path(ellipseIn: rect), with: .color(theme.accent))
         }
-        .frame(height: 28)
-        .background(
-            RoundedRectangle(cornerRadius: theme.rSmall)
-                .fill(theme.scopeBg)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: theme.rSmall))
-        .overlay(
-            RoundedRectangle(cornerRadius: theme.rSmall)
-                .stroke(theme.border.opacity(0.7), lineWidth: 0.75)
-        )
-        .accessibilityIdentifier("velSensGraph")
     }
 
     private func yPosition(_ gain: Float, height: CGFloat) -> CGFloat {

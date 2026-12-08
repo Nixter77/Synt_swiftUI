@@ -8,6 +8,61 @@
 
 import Foundation
 
+public struct VoiceADSRCache {
+    var onePoleAttackSR: Double = -1
+    var onePoleAttackT: Double = -1
+    var onePoleAttackVal: Float = 0
+    var onePoleDecaySR: Double = -1
+    var onePoleDecayT: Double = -1
+    var onePoleDecayVal: Float = 0
+    var onePoleReleaseSR: Double = -1
+    var onePoleReleaseT: Double = -1
+    var onePoleReleaseVal: Float = 0
+
+    var analogAttackKey: Double = -1
+    var analogAttackCoef: Float = 0
+    var analogAttackBase: Float = 0
+    var analogDecaySamples: Double = -1
+    var analogDecaySustain: Float = -1
+    var analogDecayCoef: Float = 0
+    var analogDecayBase: Float = 0
+    var analogReleaseKey: Double = -1
+    var analogReleaseCoef: Float = 0
+    var analogReleaseBase: Float = 0
+
+    public init() {}
+
+    @inline(__always)
+    mutating func attackOnePole(timeSeconds t: Double, sampleRate sr: Double) -> Float {
+        if onePoleAttackSR != sr || onePoleAttackT != t {
+            onePoleAttackSR = sr
+            onePoleAttackT = t
+            onePoleAttackVal = Float(exp(-5.0 * (1.0 / sr) / t))
+        }
+        return onePoleAttackVal
+    }
+
+    @inline(__always)
+    mutating func decayOnePole(timeSeconds t: Double, sampleRate sr: Double) -> Float {
+        if onePoleDecaySR != sr || onePoleDecayT != t {
+            onePoleDecaySR = sr
+            onePoleDecayT = t
+            onePoleDecayVal = Float(exp(-5.0 * (1.0 / sr) / t))
+        }
+        return onePoleDecayVal
+    }
+
+    @inline(__always)
+    mutating func releaseOnePole(timeSeconds t: Double, sampleRate sr: Double) -> Float {
+        if onePoleReleaseSR != sr || onePoleReleaseT != t {
+            onePoleReleaseSR = sr
+            onePoleReleaseT = t
+            onePoleReleaseVal = Float(exp(-5.0 * (1.0 / sr) / t))
+        }
+        return onePoleReleaseVal
+    }
+}
+
 public struct ADSREnvelope {
     public var attack: Float = 0.01
     public var decay: Float = 0.1
@@ -73,9 +128,7 @@ public struct ADSREnvelope {
             return value
         }
     }
-    private var attackCoeff = OnePoleCoeff()
-    private var decayCoeff = OnePoleCoeff()
-    private var releaseCoeff = OnePoleCoeff()
+    private var sharedVoiceCache = VoiceADSRCache()
     /// Filled only when `model == .digital` and the segment curve is not 0.
     private var attackShapeLUT = [Float](repeating: 0, count: 256)
     private var decayShapeLUT = [Float](repeating: 0, count: 256)
@@ -83,15 +136,6 @@ public struct ADSREnvelope {
     private var attackShapeKey: Float = .greatestFiniteMagnitude
     private var decayShapeKey: Float = .greatestFiniteMagnitude
     private var releaseShapeKey: Float = .greatestFiniteMagnitude
-    private var analogAttackKey: Double = -1
-    private var analogAttackCoef: Float = 0
-    private var analogAttackBase: Float = 0
-    private var analogDecayKey: Double = -1
-    private var analogDecayCoef: Float = 0
-    private var analogDecayBase: Float = 0
-    private var analogReleaseKey: Double = -1
-    private var analogReleaseCoef: Float = 0
-    private var analogReleaseBase: Float = 0
 
     public mutating func process(
         currentValue: Float,
@@ -105,6 +149,39 @@ public struct ADSREnvelope {
         decayScale: Float = 1,
         releaseScale: Float = 1
     ) -> Float {
+        var localCache = sharedVoiceCache
+        let out = process(
+            currentValue: currentValue,
+            phase: &phase,
+            time: &time,
+            releaseStartValue: releaseStartValue,
+            isReleasing: isReleasing,
+            sampleRate: sampleRate,
+            releaseOverride: releaseOverride,
+            attackScale: attackScale,
+            decayScale: decayScale,
+            releaseScale: releaseScale,
+            cache: &localCache
+        )
+        sharedVoiceCache = localCache
+        return out
+    }
+
+    /// Per-voice coefficient-cached overload: prevents polyphonic cache thrashing across voices
+    /// with distinct `attackScale`/`decayScale`/`releaseScale` (zero per-sample `exp`/`log`).
+    public mutating func process(
+        currentValue: Float,
+        phase: inout EnvelopePhase,
+        time: inout Double,
+        releaseStartValue: Float,
+        isReleasing: Bool,
+        sampleRate: Double,
+        releaseOverride: Float? = nil,
+        attackScale: Float = 1,
+        decayScale: Float = 1,
+        releaseScale: Float = 1,
+        cache: inout VoiceADSRCache
+    ) -> Float {
         if model != .legacy {
             return processNonLegacy(
                 currentValue: currentValue,
@@ -116,7 +193,8 @@ public struct ADSREnvelope {
                 releaseOverride: releaseOverride,
                 attackScale: attackScale,
                 decayScale: decayScale,
-                releaseScale: releaseScale
+                releaseScale: releaseScale,
+                cache: &cache
             )
         }
         let deltaTime = 1.0 / sampleRate
@@ -136,7 +214,7 @@ public struct ADSREnvelope {
             if attackCurve == 0.0 {
                 // Smooth raise: 1 - e^(-k t/T) reaches ~1 at t≈T (k≈5)
                 let a = Double(attackT)
-                let coeff = attackCoeff.coeff(timeSeconds: a, sampleRate: sampleRate)
+                let coeff = cache.attackOnePole(timeSeconds: a, sampleRate: sampleRate)
                 value = 1.0 - (1.0 - value) * coeff
                 time += deltaTime
                 if time >= a || value >= 0.999 {
@@ -174,43 +252,30 @@ public struct ADSREnvelope {
 
         case .decay:
             let decaySeconds = decay * decayScale
+            let d = max(0.003, Double(decaySeconds))
             if decayCurve == 0.0 {
-                let d = max(0.003, Double(decaySeconds))
-                if decaySeconds <= 0.001 {
+                let coefficient = cache.decayOnePole(timeSeconds: d, sampleRate: sampleRate)
+                value = sustain + (value - sustain) * coefficient
+                time += deltaTime
+                if time >= d || abs(value - sustain) < 0.0005 {
                     value = sustain
                     phase = .sustain
                     time = 0.0
-                } else {
-                    let coefficient = decayCoeff.coeff(timeSeconds: d, sampleRate: sampleRate)
-                    value = sustain + (value - sustain) * coefficient
-                    time += deltaTime
-                    if time >= d || abs(value - sustain) < 0.0005 {
-                        value = sustain
-                        phase = .sustain
-                        time = 0.0
-                    }
                 }
             } else {
-                let d = max(0.003, Double(decaySeconds))
-                if decaySeconds <= 0.001 {
+                time += deltaTime
+                let p = Float(min(1.0, max(0.0, time / d)))
+                let shapedP: Float
+                if decayCurve > 0 {
+                    shapedP = pow(p, 1.0 + 3.0 * decayCurve)
+                } else {
+                    shapedP = pow(p, 1.0 / (1.0 - 3.0 * decayCurve))
+                }
+                value = sustain + (1.0 - sustain) * (1.0 - shapedP)
+                if time >= d || abs(value - sustain) < 0.0005 {
                     value = sustain
                     phase = .sustain
                     time = 0.0
-                } else {
-                    time += deltaTime
-                    let p = Float(min(1.0, max(0.0, time / d)))
-                    let shapedP: Float
-                    if decayCurve > 0 {
-                        shapedP = pow(p, 1.0 + 3.0 * decayCurve)
-                    } else {
-                        shapedP = pow(p, 1.0 / (1.0 - 3.0 * decayCurve))
-                    }
-                    value = sustain + (1.0 - sustain) * (1.0 - shapedP)
-                    if time >= d || abs(value - sustain) < 0.0005 {
-                        value = sustain
-                        phase = .sustain
-                        time = 0.0
-                    }
                 }
             }
 
@@ -224,7 +289,7 @@ public struct ADSREnvelope {
                     value = 0.0
                     phase = .finished
                 } else {
-                    let coefficient = releaseCoeff.coeff(timeSeconds: r, sampleRate: sampleRate)
+                    let coefficient = cache.releaseOnePole(timeSeconds: r, sampleRate: sampleRate)
                     value = value * coefficient
                     time += deltaTime
                     if time >= r || value < 0.0002 {
@@ -292,14 +357,20 @@ public struct ADSREnvelope {
         releaseOverride: Float?,
         attackScale: Float,
         decayScale: Float,
-        releaseScale: Float
+        releaseScale: Float,
+        cache: inout VoiceADSRCache
     ) -> Float {
         let deltaTime = 1.0 / sampleRate
         var value = currentValue
         let floor = allowShortAttack ? Self.shortAttackSeconds : Self.minAttackSeconds
         let attackT = max(floor, attack * attackScale)
         let decaySeconds = decay * decayScale
-        let releaseT = max(Self.minReleaseSeconds, releaseOverride ?? (release * releaseScale))
+        let releaseT: Float
+        if let override = releaseOverride {
+            releaseT = max(Self.fastReleaseSeconds, override)
+        } else {
+            releaseT = max(Self.minReleaseSeconds, release * releaseScale)
+        }
 
         if isReleasing && phase != .release && phase != .finished {
             phase = .release
@@ -328,17 +399,17 @@ public struct ADSREnvelope {
         case .attack:
             if model == .analog {
                 let samples = max(1, Double(attackT) * sampleRate)
-                if analogAttackKey != samples {
-                    analogAttackKey = samples
+                if cache.analogAttackKey != samples {
+                    cache.analogAttackKey = samples
                     let ratio = Double(Self.analogRatioA)
-                    analogAttackCoef = Float(exp(log(ratio / (1 + ratio)) / samples))
-                    analogAttackBase = (1 + Self.analogRatioA) * (1 - analogAttackCoef)
+                    cache.analogAttackCoef = Float(exp(log(ratio / (1 + ratio)) / samples))
+                    cache.analogAttackBase = (1 + Self.analogRatioA) * (1 - cache.analogAttackCoef)
                 }
-                value = analogAttackBase + value * analogAttackCoef
+                value = cache.analogAttackBase + value * cache.analogAttackCoef
                 time += deltaTime
             } else if attackCurve == 0 {
                 let a = Double(attackT)
-                let coeff = attackCoeff.coeff(timeSeconds: a, sampleRate: sampleRate)
+                let coeff = cache.attackOnePole(timeSeconds: a, sampleRate: sampleRate)
                 value = 1 - (1 - value) * coeff
                 time += deltaTime
             } else {
@@ -357,24 +428,19 @@ public struct ADSREnvelope {
             }
 
         case .decay:
-            if decaySeconds <= 0.001 {
-                value = sustain
-                phase = .sustain
-                time = 0
-            } else if model == .analog {
+            if model == .analog {
                 let samples = max(1, Double(max(0.003, decaySeconds)) * sampleRate)
-                let sustainKey = Double(sustain)
-                let key = samples + sustainKey
-                if analogDecayKey != key {
-                    analogDecayKey = key
+                if cache.analogDecaySamples != samples || cache.analogDecaySustain != sustain {
+                    cache.analogDecaySamples = samples
+                    cache.analogDecaySustain = sustain
                     let r = Double(Self.analogRatioDR)
                     let span = max(1e-6, 1 - Double(sustain) + r)
                     let coefN = r / span
-                    analogDecayCoef = Float(exp(log(coefN) / samples))
+                    cache.analogDecayCoef = Float(exp(log(coefN) / samples))
                     let target = sustain - Self.analogRatioDR
-                    analogDecayBase = target * (1 - analogDecayCoef)
+                    cache.analogDecayBase = target * (1 - cache.analogDecayCoef)
                 }
-                value = analogDecayBase + value * analogDecayCoef
+                value = cache.analogDecayBase + value * cache.analogDecayCoef
                 time += deltaTime
                 if time >= samples / sampleRate || value <= sustain {
                     value = sustain
@@ -383,7 +449,7 @@ public struct ADSREnvelope {
                 }
             } else if decayCurve == 0 {
                 let d = max(0.003, Double(decaySeconds))
-                let coefficient = decayCoeff.coeff(timeSeconds: d, sampleRate: sampleRate)
+                let coefficient = cache.decayOnePole(timeSeconds: d, sampleRate: sampleRate)
                 value = sustain + (value - sustain) * coefficient
                 time += deltaTime
                 if time >= d || abs(value - sustain) < 0.0005 {
@@ -412,16 +478,16 @@ public struct ADSREnvelope {
                 value = 0
                 phase = .finished
             } else if model == .analog {
-                // Calibrated from unity down to −80 dB in `releaseT`. Shared by every voice.
+                // Calibrated from unity down to −80 dB in `releaseT`. Cached per voice.
                 let samples = max(1, Double(releaseT) * sampleRate)
-                if analogReleaseKey != samples {
-                    analogReleaseKey = samples
+                if cache.analogReleaseKey != samples {
+                    cache.analogReleaseKey = samples
                     let r = Double(Self.analogRatioDR)
                     let coefN = (2 * r) / (1 + r)
-                    analogReleaseCoef = Float(exp(log(coefN) / samples))
-                    analogReleaseBase = Float(-r) * (1 - analogReleaseCoef)
+                    cache.analogReleaseCoef = Float(exp(log(coefN) / samples))
+                    cache.analogReleaseBase = Float(-r) * (1 - cache.analogReleaseCoef)
                 }
-                value = analogReleaseBase + value * analogReleaseCoef
+                value = cache.analogReleaseBase + value * cache.analogReleaseCoef
                 time += deltaTime
                 if time >= Double(releaseT) || value <= Self.analogRatioDR {
                     value = 0
@@ -429,7 +495,7 @@ public struct ADSREnvelope {
                 }
             } else if releaseCurve == 0 {
                 let r = Double(releaseT)
-                let coefficient = releaseCoeff.coeff(timeSeconds: r, sampleRate: sampleRate)
+                let coefficient = cache.releaseOnePole(timeSeconds: r, sampleRate: sampleRate)
                 value = value * coefficient
                 time += deltaTime
                 if time >= r || value < 0.0002 {

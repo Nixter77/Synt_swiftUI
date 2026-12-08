@@ -62,7 +62,7 @@ public final class SyntAudioUnit: AUAudioUnit {
             midi2ProtocolEnabled = PerformanceSettings.storedMIDI2Protocol()
         }
         inputBusArray = AUAudioUnitBusArray(audioUnit: self, busType: .input, busses: [])
-        maximumFramesToRender = 512
+        maximumFramesToRender = 2048
         // SYNT_26 R22-1: the AU flags and the one initial apply happen inside the engine's init
         // (construction-exempt from the strict main check); no second apply here.
         installParameterTree()
@@ -86,6 +86,7 @@ public final class SyntAudioUnit: AUAudioUnit {
     /// Host MIDI program change: the render stores it, main loads it through
     /// the same path as `currentPreset`, so tree and view stay in sync.
     private func startProgramChangePoll() {
+        guard programChangeTimer == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + 0.1, repeating: 0.1)
         timer.setEventHandler { [weak self] in
@@ -95,6 +96,11 @@ public final class SyntAudioUnit: AUAudioUnit {
         }
         timer.resume()
         programChangeTimer = timer
+    }
+
+    private func stopProgramChangePoll() {
+        programChangeTimer?.cancel()
+        programChangeTimer = nil
     }
 
     /// SYNT_16 R13-1 / SYNT_17 R14-1: main thread. The AU engine is `coreOnly` (no metering poll),
@@ -205,7 +211,10 @@ public final class SyntAudioUnit: AUAudioUnit {
         }
     }
 
-    public override var latency: TimeInterval { 0.0 }
+    public override var latency: TimeInterval {
+        let sr = outputBus.format.sampleRate > 0 ? outputBus.format.sampleRate : 44_100
+        return Double(engine.cleanBus.currentLookahead) / sr
+    }
 
     public override var channelCapabilities: [NSNumber]? {
         [0, 2]
@@ -219,7 +228,10 @@ public final class SyntAudioUnit: AUAudioUnit {
         var tail: Double = Double(preset.release)
         if preset.delayMix > 0.001 || preset.sendB > 0.001 {
             let feedback = Double(min(0.95, max(0.0, preset.delayFeedback)))
-            let delaySeconds = Double(max(0.05, preset.delayTime))
+            let rawSeconds: Float = preset.delayTempoSync
+                ? preset.delaySyncDivision.duration(bpm: max(20, min(300, preset.bpm)))
+                : preset.delayTime
+            let delaySeconds = Double(max(0.05, rawSeconds))
             let delayTail = delaySeconds / max(0.05, 1.0 - feedback)
             tail = max(tail, min(10.0, delayTail))
         }
@@ -227,7 +239,8 @@ public final class SyntAudioUnit: AUAudioUnit {
         // (whether `dspReverbEnabled` is toggled or not) and `sendA > 0.001` both render DSP reverb tails.
         if preset.reverbMix > 0.001 || preset.sendA > 0.001 {
             let room = Double(preset.reverbRoomSize)
-            let reverbTail = 2.0 + room * 6.0
+            let shimmerExtra = preset.reverbShimmer > 0.001 ? 1.0 : 0.0
+            let reverbTail = 2.0 + room * 6.0 + shimmerExtra
             tail = max(tail, min(12.0, reverbTail))
         }
         return tail
@@ -239,9 +252,14 @@ public final class SyntAudioUnit: AUAudioUnit {
         adoptPreset(loaded)
     }
 
+    private let midi2ProtocolAtomic = Atomic<Bool>(false)
+
     /// SYNT_68. Setting-gated MIDI protocol. Default OFF → MIDI 1.0 (bit-identical host path).
     /// When on, advertise MIDI 2.0; hosts may then send type-4 UMP. Logic manual = KEEP ME IN.
-    public var midi2ProtocolEnabled: Bool = false
+    public var midi2ProtocolEnabled: Bool {
+        get { midi2ProtocolAtomic.load(ordering: .acquiring) }
+        set { midi2ProtocolAtomic.store(newValue, ordering: .releasing) }
+    }
 
     /// Hosts may still deliver either `.MIDI` byte events or a `.midiEventList` of UMP
     /// packets (AVAudioEngine / Logic do the latter); both are parsed. Default is MIDI 1.0.
@@ -268,6 +286,11 @@ public final class SyntAudioUnit: AUAudioUnit {
         refreshParameterTreeFromStore()
         // SYNT_20 P1-2: from here on only render applies preset snapshots.
         engine.renderLifecycleActive.store(true, ordering: .sequentiallyConsistent)
+        if Thread.isMainThread {
+            startProgramChangePoll()
+        } else {
+            DispatchQueue.main.async { [weak self] in self?.startProgramChangePoll() }
+        }
     }
 
     public override func deallocateRenderResources() {
@@ -275,6 +298,11 @@ public final class SyntAudioUnit: AUAudioUnit {
         // reads them. The next allocate swaps in a new box and keeps the old one alive.
         super.deallocateRenderResources()
         engine.renderLifecycleActive.store(false, ordering: .sequentiallyConsistent)
+        if Thread.isMainThread {
+            stopProgramChangePoll()
+        } else {
+            DispatchQueue.main.async { [weak self] in self?.stopProgramChangePoll() }
+        }
     }
 
     public override var internalRenderBlock: AUInternalRenderBlock {
@@ -398,51 +426,63 @@ public final class SyntAudioUnit: AUAudioUnit {
                 return
             }
             if let flag = newValue[Self.stateProgramChangeKey] as? Bool {
-                respondsToProgramChange = flag
+                if Thread.isMainThread {
+                    respondsToProgramChange = flag
+                } else {
+                    DispatchQueue.main.async { [weak self] in self?.respondsToProgramChange = flag }
+                }
             }
             applyPerformanceSettings(newValue)
             applyChrome(newValue)
             guard let data = newValue[Self.statePresetKey] as? Data,
+                  data.count <= SynthPreset.maxImportBytes,
                   let preset = try? JSONDecoder().decode(SynthPreset.self, from: data) else {
                 super.fullState = newValue
                 return
             }
-            adoptPreset(preset)
+            adoptPreset(preset.sanitized())
         }
     }
 
     /// Missing touch / expression / MIDI2 keys keep the current value. They are not preset fields.
+    /// Loading a DAW project (`fullState`) applies settings to this instance without overwriting
+    /// global `UserDefaults.standard` shared with other AU instances.
     private func applyPerformanceSettings(_ state: [String: Any]) {
-        var touch = keyboardTouch
-        var expression = globalExpressionCC
-        var present = false
+        var touch: KeyboardTouch?
+        var expression: Bool?
         if let raw = state[PerformanceSettings.touchStateKey] as? Int,
            let mode = KeyboardTouch(rawValue: raw) {
             touch = mode
-            present = true
         }
         if let flag = state[PerformanceSettings.expressionStateKey] as? Bool {
             expression = flag
-            present = true
         }
         if let flag = state[PerformanceSettings.midi2StateKey] as? Bool {
             midi2ProtocolEnabled = flag
-            if !RuntimeEnvironment.isUnitTestHost {
-                PerformanceSettings.saveMIDI2Protocol(flag)
-            }
         }
-        guard present else { return }
-        keyboardTouch = touch
-        globalExpressionCC = expression
-        // The test host is the app, so a fullState round-trip must not stick in UserDefaults.
-        if !RuntimeEnvironment.isUnitTestHost {
-            PerformanceSettings.save(touch: touch, expression: expression)
+        guard touch != nil || expression != nil else { return }
+        if let touch {
+            engine.setKeyboardTouchAtomic(touch)
+        }
+        if let expression {
+            engine.setGlobalExpressionCCAtomic(expression)
+        }
+        let applyMain = { [weak self] in
+            guard let self else { return }
+            if let touch { self.keyboardTouch = touch }
+            if let expression { self.globalExpressionCC = expression }
+        }
+        if Thread.isMainThread {
+            applyMain()
+        } else {
+            DispatchQueue.main.async(execute: applyMain)
         }
     }
 
     /// Missing `syntUIChrome` restores 100% and the compact columns.
     private func applyChrome(_ state: [String: Any]) {
         guard let data = state[Self.stateChromeKey] as? Data,
+              data.count <= 4096,
               let chrome = try? JSONDecoder().decode(PluginChromeState.self, from: data) else {
             setChrome(zoom: .p100, layout: .compact)
             return
@@ -560,6 +600,21 @@ public final class SyntAudioUnit: AUAudioUnit {
         }
     }
 
+    /// Main thread. Sets an addressed parameter that is intentionally omitted from the host
+    /// `AUParameterTree` (such as `.reverbMix` / `.reverbRoomSize`), routing it straight to the
+    /// lock-free store (for RT audio + `fullState`) and updating the main-thread preset display.
+    public func setUnpublishedAddressedParameter(_ address: SynthParameterAddress, value: Float) {
+        let clamped = address.clamped(value)
+        parameters.set(address.rawValue, clamped)
+        if Thread.isMainThread {
+            engine.adoptAddressedParameterOnMain(id: address.rawValue, value: clamped, pushToRender: false)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.engine.adoptAddressedParameterOnMain(id: address.rawValue, value: clamped, pushToRender: false)
+            }
+        }
+    }
+
     /// Main thread. A view edit of non-addressed fields (matrix, voice mode, ...).
     /// Addressed knobs keep their live values from the store; they travel through the tree.
     public func adoptNonAddressedFields(of edited: SynthPreset) {
@@ -577,17 +632,18 @@ public final class SyntAudioUnit: AUAudioUnit {
         let store = parameters
         tree.implementorValueObserver = { [weak self] parameter, value in
             guard let self, let address = SynthParameterAddress(rawValue: parameter.address) else { return }
+            let clamped = address.clamped(value)
             // Own echo: the mirroring thread writing back what the store already holds.
             if self.treeMirrorThread.load(ordering: .acquiring) == Self.currentThreadID,
-               store.value(parameter.address) == address.clamped(value) { return }
+               store.value(parameter.address) == clamped { return }
             // Any thread: the store is the only DSP writer path (render drains it).
-            store.set(parameter.address, address.clamped(value))
+            store.set(parameter.address, clamped)
             // The preset copy is display-only and lives on main.
             if Thread.isMainThread {
-                self.engine.adoptAddressedParameterOnMain(id: parameter.address, value: value, pushToRender: false)
+                self.engine.adoptAddressedParameterOnMain(id: parameter.address, value: clamped, pushToRender: false)
             } else {
                 DispatchQueue.main.async { [weak self] in
-                    self?.engine.adoptAddressedParameterOnMain(id: parameter.address, value: value, pushToRender: false)
+                    self?.engine.adoptAddressedParameterOnMain(id: parameter.address, value: clamped, pushToRender: false)
                 }
             }
         }
@@ -920,9 +976,28 @@ final class SyntRenderContext {
         hostBlocksBits.store(Int(bitPattern: Unmanaged.passUnretained(box).toOpaque()), ordering: .releasing)
         if hostBlocksKeepAlive.count > 2 { hostBlocksKeepAlive.removeFirst(hostBlocksKeepAlive.count - 2) }
     }
-    private var renderLeft: UnsafeMutablePointer<Float>?
-    private var renderRight: UnsafeMutablePointer<Float>?
-    private(set) var renderCapacity = 0
+    /// Immutable stereo scratch buffer box swapped atomically on re-allocate so an in-flight
+    /// render callback finishing a previous allocation never dereferences freed memory.
+    final class RenderScratchBox {
+        let left: UnsafeMutablePointer<Float>
+        let right: UnsafeMutablePointer<Float>
+        let capacity: Int
+        init(capacity: Int) {
+            self.capacity = capacity
+            left = UnsafeMutablePointer<Float>.allocate(capacity: capacity)
+            right = UnsafeMutablePointer<Float>.allocate(capacity: capacity)
+            left.initialize(repeating: 0, count: capacity)
+            right.initialize(repeating: 0, count: capacity)
+        }
+        deinit {
+            left.deallocate()
+            right.deallocate()
+        }
+    }
+    private let scratchBoxBits = Atomic<Int>(0)
+    private var scratchKeepAlive: [RenderScratchBox] = []
+    private let renderCapacityAtomic = Atomic<Int>(0)
+    var renderCapacity: Int { renderCapacityAtomic.load(ordering: .acquiring) }
 
     var engine: AudioEngine { engineUnmanaged.takeUnretainedValue() }
     var parameters: AddressedParameterStore { parametersUnmanaged.takeUnretainedValue() }
@@ -932,21 +1007,14 @@ final class SyntRenderContext {
         self.parametersUnmanaged = Unmanaged.passUnretained(parameters)
     }
 
-    deinit {
-        renderLeft?.deallocate()
-        renderRight?.deallocate()
-    }
-
-    /// Main thread, render stopped.
+    /// Main thread, inside `allocateRenderResources`.
     func reserve(frames: Int) {
         guard renderCapacity < frames else { return }
-        renderLeft?.deallocate()
-        renderRight?.deallocate()
-        renderLeft = UnsafeMutablePointer<Float>.allocate(capacity: frames)
-        renderRight = UnsafeMutablePointer<Float>.allocate(capacity: frames)
-        renderLeft?.initialize(repeating: 0, count: frames)
-        renderRight?.initialize(repeating: 0, count: frames)
-        renderCapacity = frames
+        let box = RenderScratchBox(capacity: frames)
+        scratchKeepAlive.append(box)
+        scratchBoxBits.store(Int(bitPattern: Unmanaged.passUnretained(box).toOpaque()), ordering: .releasing)
+        renderCapacityAtomic.store(frames, ordering: .releasing)
+        if scratchKeepAlive.count > 2 { scratchKeepAlive.removeFirst(scratchKeepAlive.count - 2) }
     }
 
     func render(
@@ -1005,7 +1073,13 @@ final class SyntRenderContext {
     /// Audio thread. MIDI bytes are copied into the preallocated schedule.
     private func schedule(_ events: UnsafePointer<AURenderEvent>?, timestamp: UnsafePointer<AudioTimeStamp>, frameCount: Int) {
         var event = events
-        let start = AUEventSampleTime(timestamp.pointee.mSampleTime)
+        let rawSampleTime = timestamp.pointee.mSampleTime
+        let start: AUEventSampleTime
+        if rawSampleTime.isFinite && rawSampleTime >= Double(Int64.min / 2) && rawSampleTime <= Double(Int64.max / 2) {
+            start = AUEventSampleTime(rawSampleTime.rounded(.down))
+        } else {
+            start = 0
+        }
         while let current = event {
             let header = current.pointee.head
             let offset = sampleOffset(eventTime: header.eventSampleTime, bufferStart: start, frameCount: frameCount)
@@ -1070,17 +1144,19 @@ final class SyntRenderContext {
     private func scheduleUMP(_ event: UnsafePointer<AURenderEvent>, offset: Int) {
         let listOffset = MemoryLayout<AUMIDIEventList>.offset(of: \AUMIDIEventList.eventList) ?? 0
         let list = UnsafeRawPointer(event).advanced(by: listOffset)
-        let numPackets = list.load(fromByteOffset: MemoryLayout<MIDIEventList>.offset(of: \MIDIEventList.numPackets) ?? 4, as: UInt32.self)
+        let numPackets = list.loadUnaligned(fromByteOffset: MemoryLayout<MIDIEventList>.offset(of: \MIDIEventList.numPackets) ?? 4, as: UInt32.self)
         let wordCountOffset = MemoryLayout<MIDIEventPacket>.offset(of: \MIDIEventPacket.wordCount) ?? 8
         let wordsOffset = MemoryLayout<MIDIEventPacket>.offset(of: \MIDIEventPacket.words) ?? 12
         var packet = list.advanced(by: MemoryLayout<MIDIEventList>.offset(of: \MIDIEventList.packet) ?? 8)
         var bytes: (UInt8, UInt8, UInt8) = (0, 0, 0)
         for _ in 0..<min(Int(numPackets), 256) {
-            let wordCount = min(Int(packet.load(fromByteOffset: wordCountOffset, as: UInt32.self)), 64)
+            let rawWordCount = Int(packet.loadUnaligned(fromByteOffset: wordCountOffset, as: UInt32.self))
+            guard rawWordCount <= 64 else { break }
+            let wordCount = rawWordCount
             let words = packet.advanced(by: wordsOffset)
             var w = 0
             while w < wordCount {
-                let word = words.load(fromByteOffset: w * 4, as: UInt32.self)
+                let word = words.loadUnaligned(fromByteOffset: w * 4, as: UInt32.self)
                 let type = Int(word >> 28)
                 let size = Self.umpWordCount(type)
                 var count = 0
@@ -1090,7 +1166,7 @@ final class SyntRenderContext {
                     bytes = (status, UInt8((word >> 8) & 0x7F), UInt8(word & 0x7F))
                     count = Self.midi1Length(status)
                 case 0x4 where w + 1 < wordCount:
-                    let data = words.load(fromByteOffset: (w + 1) * 4, as: UInt32.self)
+                    let data = words.loadUnaligned(fromByteOffset: (w + 1) * 4, as: UInt32.self)
                     if let message = Self.midi2NoteMessage(word, data) {
                         if let command = AudioEngine.command(
                             for: message,
@@ -1199,15 +1275,24 @@ final class SyntRenderContext {
 
     private func sampleOffset(eventTime: AUEventSampleTime, bufferStart: AUEventSampleTime, frameCount: Int) -> Int {
         if eventTime == AUEventSampleTimeImmediate { return 0 }
-        var delta = Int(eventTime - bufferStart)
-        if delta < 0 { delta = 0 }
-        if delta > frameCount { delta = frameCount }
-        return delta
+        if eventTime <= bufferStart { return 0 }
+        let (diff, overflow) = eventTime.subtractingReportingOverflow(bufferStart)
+        if overflow || diff >= Int64(frameCount) { return frameCount }
+        return Int(diff)
     }
 
     /// Deinterleaved Float32 only (the bus format). Interleaved buffers are refused.
     private func bind(_ outputData: UnsafeMutablePointer<AudioBufferList>, frames: Int) -> (left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, mono: Bool)? {
-        guard let renderLeft, let renderRight else { return nil }
+        guard let rawBox = UnsafeRawPointer(bitPattern: scratchBoxBits.load(ordering: .acquiring)) else { return nil }
+        var scratchL: UnsafeMutablePointer<Float>?
+        var scratchR: UnsafeMutablePointer<Float>?
+        var cap = 0
+        Unmanaged<RenderScratchBox>.fromOpaque(rawBox)._withUnsafeGuaranteedRef { box in
+            scratchL = box.left
+            scratchR = box.right
+            cap = box.capacity
+        }
+        guard let renderLeft = scratchL, let renderRight = scratchR, frames <= cap else { return nil }
         let buffers = UnsafeMutableAudioBufferListPointer(outputData)
         guard buffers.count >= 1 else { return nil }
         for i in 0..<min(2, buffers.count) where buffers[i].mNumberChannels != 1 {
@@ -1217,12 +1302,16 @@ final class SyntRenderContext {
         if buffers[0].mData == nil {
             buffers[0].mData = UnsafeMutableRawPointer(renderLeft)
             buffers[0].mDataByteSize = byteCount
+        } else if buffers[0].mDataByteSize < byteCount {
+            return nil
         }
         let left = buffers[0].mData!.assumingMemoryBound(to: Float.self)
         guard buffers.count >= 2 else { return (left, renderRight, true) }
         if buffers[1].mData == nil {
             buffers[1].mData = UnsafeMutableRawPointer(renderRight)
             buffers[1].mDataByteSize = byteCount
+        } else if buffers[1].mDataByteSize < byteCount {
+            return nil
         }
         return (left, buffers[1].mData!.assumingMemoryBound(to: Float.self), false)
     }

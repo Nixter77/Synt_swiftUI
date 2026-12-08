@@ -145,10 +145,15 @@ public class PresetManager: ObservableObject, @unchecked Sendable {
     
     public func deletePreset(at indexSet: IndexSet) {
         lock.lock()
-        _userPresets.remove(atOffsets: indexSet)
-        savePresetsLocked()
+        let valid = IndexSet(indexSet.filter { $0 >= 0 && $0 < _userPresets.count })
+        if !valid.isEmpty {
+            _userPresets.remove(atOffsets: valid)
+            savePresetsLocked()
+        }
         lock.unlock()
-        notifyChangeOnMain()
+        if !valid.isEmpty {
+            notifyChangeOnMain()
+        }
     }
     
     public func renamePreset(_ preset: SynthPreset, newName: String) {
@@ -196,11 +201,33 @@ public class PresetManager: ObservableObject, @unchecked Sendable {
         return dir.appendingPathComponent(sessionFileName)
     }
 
+    /// Reads at most `maxBytes` from a regular file, rejecting special files / oversized blobs before allocating.
+    static func readBoundedFile(at url: URL, maxBytes: Int) throws -> Data {
+        if let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]) {
+            if values.isRegularFile == false {
+                throw PresetImportError.unreadable
+            }
+            if let size = values.fileSize, size > maxBytes {
+                throw PresetImportError.tooLarge(size)
+            }
+        }
+        guard let handle = try? FileHandle(forReadingFrom: url) else {
+            throw PresetImportError.unreadable
+        }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: maxBytes + 1) else {
+            throw PresetImportError.unreadable
+        }
+        if data.count > maxBytes {
+            throw PresetImportError.tooLarge(data.count)
+        }
+        return data
+    }
+
     /// Off the audio thread. Corrupt or missing files return nil so the caller keeps Init.
     public static func loadLastSession(from url: URL? = nil) -> SynthPreset? {
         let file = url ?? lastSessionURL()
-        guard let data = try? Data(contentsOf: file),
-              data.count <= SynthPreset.maxImportBytes else { return nil }
+        guard let data = try? readBoundedFile(at: file, maxBytes: SynthPreset.maxImportBytes) else { return nil }
         return (try? JSONDecoder().decode(SynthPreset.self, from: data))?.sanitized()
     }
 
@@ -217,14 +244,14 @@ public class PresetManager: ObservableObject, @unchecked Sendable {
 
     /// Untrusted file: size cap, decode, clamp, and a fresh id (no clash with a library preset).
     public static func importPreset(from url: URL) throws -> SynthPreset {
-        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        if size > SynthPreset.maxImportBytes { throw PresetImportError.tooLarge(size) }
-        guard let data = try? Data(contentsOf: url) else { throw PresetImportError.unreadable }
-        if data.count > SynthPreset.maxImportBytes { throw PresetImportError.tooLarge(data.count) }
+        let data = try readBoundedFile(at: url, maxBytes: SynthPreset.maxImportBytes)
         return try decodeImported(data)
     }
 
     public static func decodeImported(_ data: Data) throws -> SynthPreset {
+        if data.count > SynthPreset.maxImportBytes {
+            throw PresetImportError.tooLarge(data.count)
+        }
         let decoded: SynthPreset
         do {
             decoded = try JSONDecoder().decode(SynthPreset.self, from: data)

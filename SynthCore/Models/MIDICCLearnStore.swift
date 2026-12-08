@@ -233,6 +233,7 @@ public final class MIDICCLearnStore: ObservableObject {
     }
 
     public func map(cc: UInt8, to target: MIDIControlTarget) {
+        guard cc < 128 else { return }
         mappings[cc] = target
         saveMappings()
         syncToAudioEngine()
@@ -283,17 +284,19 @@ public final class MIDICCLearnStore: ObservableObject {
     /// Called when an incoming CC arrives. Returns true if handled (learning or mapped).
     @discardableResult
     public func handleIncomingCC(_ cc: UInt8, value: UInt8, currentPreset: inout SynthPreset) -> Bool {
+        guard cc < 128 else { return false }
+        let clampedVal = min(value, 127)
         if let target = learningTarget {
             mappings[cc] = target
             learningTarget = nil
             saveMappings()
             syncToAudioEngine()
-            applyValue(value, to: target, preset: &currentPreset)
+            applyValue(clampedVal, to: target, preset: &currentPreset)
             return true
         }
 
         if let target = mappings[cc] {
-            applyValue(value, to: target, preset: &currentPreset)
+            applyValue(clampedVal, to: target, preset: &currentPreset)
             return true
         }
 
@@ -305,7 +308,7 @@ public final class MIDICCLearnStore: ObservableObject {
     }
 
     public func applyValue(_ rawValue: UInt8, to target: MIDIControlTarget, preset: inout SynthPreset) {
-        let norm = Float(rawValue) / 127.0
+        let norm = Float(min(rawValue, 127)) / 127.0
         switch target {
         case .cutoff:
             preset.filterCutoff = 20.0 * pow(1000.0, norm)
@@ -425,7 +428,7 @@ public final class MIDICCLearnStore: ObservableObject {
         }
         var loaded: [UInt8: MIDIControlTarget] = [:]
         for (k, v) in dict {
-            if let cc = UInt8(k) {
+            if let cc = UInt8(k), cc < 128 {
                 if let target = MIDIControlTarget(rawValue: v) {
                     loaded[cc] = target
                 } else if let dest = ModDestination(rawValue: v) {

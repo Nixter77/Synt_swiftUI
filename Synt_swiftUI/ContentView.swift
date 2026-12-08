@@ -75,6 +75,11 @@ struct ContentView: View {
                                 bpm: $audioEngine.preset.bpm,
                                 isPlaying: $stepSequencer.isPlaying
                             )
+                            .overlay {
+                                if stepSequencer.isPlaying {
+                                    SequencerPlayheadPoller(audioEngine: audioEngine, stepSequencer: stepSequencer)
+                                }
+                            }
                             .transition(.opacity.combined(with: .move(edge: .top)))
                         }
                     }
@@ -91,11 +96,6 @@ struct ContentView: View {
                 numberOfOctaves: 4
             )
             .padding(.bottom, 8)
-        }
-        // Playhead only. The clock itself runs on the audio thread.
-        .onReceive(Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()) { _ in
-            guard showSequencer, stepSequencer.isPlaying else { return }
-            stepSequencer.currentStep = audioEngine.sequencerDisplayStep
         }
         .onChange(of: stepSequencer.isPlaying) { _, _ in
             publishSequencerSnapshot()
@@ -295,21 +295,21 @@ struct ContentView: View {
             } label: {
                 HStack(spacing: 4) {
                     Circle()
-                        .fill(audioEngine.isRecording ? Color.red : theme.textFaint)
+                        .fill(audioEngine.isRecording ? theme.destructive : theme.textFaint)
                         .frame(width: 7, height: 7)
                     Text("REC")
                         .font(theme.monoFont(size: 11, weight: .bold))
-                        .foregroundColor(audioEngine.isRecording ? Color.red : theme.textDim)
+                        .foregroundColor(audioEngine.isRecording ? theme.destructive : theme.textDim)
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 4)
                 .background(
                     RoundedRectangle(cornerRadius: 6)
-                        .fill(audioEngine.isRecording ? Color.red.opacity(0.18) : theme.panel)
+                        .fill(audioEngine.isRecording ? theme.destructive.opacity(0.18) : theme.panel)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 6)
-                        .stroke(audioEngine.isRecording ? Color.red : theme.border, lineWidth: 0.5)
+                        .stroke(audioEngine.isRecording ? theme.destructive : theme.border, lineWidth: 0.5)
                 )
             }
             .buttonStyle(.plain)
@@ -424,6 +424,22 @@ struct ContentView: View {
 
     private var controlsSection: some View {
         SynthControlGrid(audioEngine: audioEngine)
+    }
+}
+
+/// Isolated 30 Hz playhead poller mounted only while the sequencer panel is open and playing,
+/// so idle ContentView never receives 30 Hz timer ticks.
+private struct SequencerPlayheadPoller: View {
+    let audioEngine: AudioEngine
+    let stepSequencer: StepSequencer
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .onReceive(Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()) { _ in
+                stepSequencer.currentStep = audioEngine.sequencerDisplayStep
+            }
     }
 }
 

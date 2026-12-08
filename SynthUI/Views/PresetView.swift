@@ -346,7 +346,14 @@ struct PresetView: View {
 
     private func safeFileName(_ name: String) -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleaned = trimmed.replacingOccurrences(of: "/", with: "-")
+        let scalars = trimmed.unicodeScalars.filter { s in
+            s.value >= 0x20 && s != "/" && s != ":" && s != "\\" && s != "\0"
+        }
+        var cleaned = String(String.UnicodeScalarView(scalars))
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        if cleaned.count > 80 {
+            cleaned = String(cleaned.prefix(80))
+        }
         return cleaned.isEmpty ? "Preset" : cleaned
     }
 }
@@ -521,9 +528,9 @@ struct PresetListView: View {
                 } label: {
                     Image(systemName: showFavoritesOnly ? "star.fill" : "star")
                         .font(.system(size: 12))
-                        .foregroundColor(showFavoritesOnly ? .yellow : theme.textFaint)
+                        .foregroundColor(showFavoritesOnly ? theme.aMod : theme.textFaint)
                         .padding(4)
-                        .background(showFavoritesOnly ? Color.yellow.opacity(0.15) : theme.inset)
+                        .background(showFavoritesOnly ? theme.aMod.opacity(0.15) : theme.inset)
                         .cornerRadius(6)
                 }
                 .buttonStyle(.plain)
@@ -599,7 +606,7 @@ struct PresetListView: View {
                 .padding()
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         if !filteredUser.isEmpty {
                             SectionHeader(title: "💾 My Presets")
                             ForEach(filteredUser) { preset in

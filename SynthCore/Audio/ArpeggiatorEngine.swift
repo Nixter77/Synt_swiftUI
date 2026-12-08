@@ -56,7 +56,10 @@ public struct ArpeggiatorEngine {
     }
 
     /// Ascending by construction (bit order), or playedOrder when mode == .asPlayed.
+    /// Preserves phrase position when adding/releasing notes mid-chord; only resets when starting from empty.
     public mutating func setHeldKeys(_ keys: MIDIKeySet, playedOrder: [Int]? = nil) {
+        let wasEmpty = sortedNotes.isEmpty
+        let previousCurrent = currentNote
         sortedNotes.removeAll(keepingCapacity: true)
         let octCount = max(1, min(3, octaves))
         if mode == .asPlayed, let order = playedOrder, !order.isEmpty {
@@ -80,16 +83,13 @@ public struct ArpeggiatorEngine {
                 }
             }
         }
-        if noteIndex >= sortedNotes.count {
-            noteIndex = 0
-        }
         if sortedNotes.isEmpty {
             noteIndex = 0
             direction = 1
             currentNote = nil
             needsPriming = true
-        } else {
-            // Next tick should emit the mode's starting note without skipping it.
+        } else if wasEmpty || previousCurrent == nil {
+            // Starting fresh from empty: emit the mode's starting note on the first tick.
             needsPriming = true
             switch mode {
             case .down:
@@ -98,6 +98,34 @@ public struct ArpeggiatorEngine {
             case .up, .upDown, .asPlayed, .random, .off:
                 noteIndex = 0
                 direction = 1
+            }
+        } else {
+            // Mid-phrase chord edit: anchor noteIndex to the last played note (or nearest neighbor)
+            // so the arpeggio continues smoothly instead of restarting from step 0.
+            if let prev = previousCurrent {
+                if let exact = sortedNotes.firstIndex(of: prev) {
+                    noteIndex = exact
+                } else if mode == .down {
+                    var idx = sortedNotes.count - 1
+                    for i in stride(from: sortedNotes.count - 1, through: 0, by: -1) {
+                        if sortedNotes[i] < prev {
+                            idx = i
+                            break
+                        }
+                    }
+                    noteIndex = min(sortedNotes.count - 1, idx + 1)
+                } else {
+                    var idx = 0
+                    for i in 0..<sortedNotes.count {
+                        if sortedNotes[i] > prev {
+                            idx = i
+                            break
+                        }
+                    }
+                    noteIndex = max(0, idx - 1)
+                }
+            } else if noteIndex >= sortedNotes.count {
+                noteIndex = sortedNotes.count - 1
             }
         }
     }

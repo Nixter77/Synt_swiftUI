@@ -8,6 +8,8 @@ struct KeyboardView: View {
     private var pressedKeys: Set<Int> { keyDisplay.keys }
     let startNote: Int
     let numberOfOctaves: Int
+    private let whiteNotes: [Note]
+    private let blackKeyEntries: [(note: Note, globalWhiteIndex: Int)]
 
     @State private var dragOffset: CGFloat = 0
 
@@ -18,13 +20,24 @@ struct KeyboardView: View {
         self.keyDisplay = keyDisplay
         self.startNote = startNote
         self.numberOfOctaves = numberOfOctaves
-    }
-
-    private var notes: [Note] {
         let endNote = startNote + (numberOfOctaves * 12)
-        return (startNote..<endNote).map { Note(midiNote: $0) }
+        self.whiteNotes = (startNote..<endNote).compactMap { midi in
+            let note = Note(midiNote: midi)
+            return note.isBlack ? nil : note
+        }
+        let mappings: [(offset: Int, whiteIndex: Int)] = [
+            (1, 0), (3, 1), (6, 3), (8, 4), (10, 5)
+        ]
+        var blacks: [(note: Note, globalWhiteIndex: Int)] = []
+        blacks.reserveCapacity(numberOfOctaves * 5)
+        for octave in 0..<numberOfOctaves {
+            let baseNote = startNote + (octave * 12)
+            for mapping in mappings {
+                blacks.append((Note(midiNote: baseNote + mapping.offset), (octave * 7) + mapping.whiteIndex))
+            }
+        }
+        self.blackKeyEntries = blacks
     }
-    private var whiteNotes: [Note] { notes.filter { !$0.isBlack } }
 
     var body: some View {
         VStack(spacing: 12) {
@@ -58,7 +71,7 @@ struct KeyboardView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "hand.draw")
                         .foregroundColor(theme.textFaint)
-                    Text("Drag Blue Zone")
+                    Text("Drag Key Zone")
                         .font(.system(size: 11, weight: .bold, design: .rounded))
                         .foregroundColor(theme.accent)
                     
@@ -101,37 +114,21 @@ struct KeyboardView: View {
                     }
 
                     // 2. Black Keys Layer
-                    ForEach(0..<numberOfOctaves, id: \.self) { octave in
-                        let baseNote = startNote + (octave * 12)
-                        let blackKeyMappings = [
-                            (offset: 1, whiteIndex: 0),
-                            (offset: 3, whiteIndex: 1),
-                            (offset: 6, whiteIndex: 3),
-                            (offset: 8, whiteIndex: 4),
-                            (offset: 10, whiteIndex: 5)
-                        ]
-                        
-                        ForEach(blackKeyMappings, id: \.offset) { mapping in
-                            let midiNote = baseNote + mapping.offset
-                            let note = Note(midiNote: midiNote)
-                            
-                            // Calculate exact horizontal position
-                            let globalWhiteIndex = (octave * 7) + mapping.whiteIndex
-                            let seamCenter = CGFloat(globalWhiteIndex + 1) * (whiteKeyWidth + whiteKeySpacing) - (whiteKeySpacing / 2.0)
-                            let leadingX = seamCenter - (blackKeyWidth / 2.0)
-                            
-                            BlackKeyView(
-                                note: note,
-                                isPressed: pressedKeys.contains(midiNote),
-                                width: blackKeyWidth,
-                                height: blackKeyHeight,
-                                onPress: { keyboardHandler.noteOn(midiNote: midiNote) },
-                                onRelease: { keyboardHandler.noteOff(midiNote: midiNote) },
-                                themeID: theme.id
-                            )
-                            .equatable()
-                            .offset(x: leadingX, y: 0)
-                        }
+                    ForEach(blackKeyEntries, id: \.note.midiNote) { entry in
+                        let seamCenter = CGFloat(entry.globalWhiteIndex + 1) * (whiteKeyWidth + whiteKeySpacing) - (whiteKeySpacing / 2.0)
+                        let leadingX = seamCenter - (blackKeyWidth / 2.0)
+
+                        BlackKeyView(
+                            note: entry.note,
+                            isPressed: pressedKeys.contains(entry.note.midiNote),
+                            width: blackKeyWidth,
+                            height: blackKeyHeight,
+                            onPress: { keyboardHandler.noteOn(midiNote: entry.note.midiNote) },
+                            onRelease: { keyboardHandler.noteOff(midiNote: entry.note.midiNote) },
+                            themeID: theme.id
+                        )
+                        .equatable()
+                        .offset(x: leadingX, y: 0)
                     }
                     
                     // 3. Active Zone Highlight Layer
@@ -210,9 +207,7 @@ struct KeyboardView: View {
             .background(
                 RoundedRectangle(cornerRadius: theme.rHeader)
                     .fill(theme.panel)
-                    .compositingGroup()
                     .shadow(color: theme.cardShadow.color, radius: theme.cardShadow.radius, x: 0, y: theme.cardShadow.y)
-                    .drawingGroup()
             )
             .padding(.horizontal)
         }

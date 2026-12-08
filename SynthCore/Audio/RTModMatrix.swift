@@ -30,6 +30,7 @@ public struct RTModBankMeta {
     public var wantsLFO1: Bool = false
     public var wantsLFO2: Bool = false
     public var wantsModEnv: Bool = false
+    public var globalWantsVoiceSource: Bool = false
     public var lfoSelfSlotMask: UInt32 = 0
     public var globalSlotMask: UInt32 = 0
     public var voiceSlotMask: UInt32 = 0
@@ -92,14 +93,16 @@ public final class RTModMatrix: @unchecked Sendable {
             for i in 0..<n {
                 let entry = entries[i]
                 let curve = entry.curve
-                let shape = min(1, max(-1, entry.curveShape))
+                let rawShape = entry.curveShape.isFinite ? entry.curveShape : 0
+                let shape = min(1, max(-1, rawShape))
+                let safeAmount = entry.amount.isFinite ? entry.amount : 0
                 if curve != .linear || shape != 0 {
                     fillTable(bank: bank, slot: i, curve: curve, shape: shape)
                 }
                 base[i] = RTModSlot(
                     source: entry.source,
                     destination: entry.destination,
-                    amount: entry.amount,
+                    amount: safeAmount,
                     curve: curve,
                     curveShape: shape,
                     viaSource: entry.viaSource,
@@ -110,23 +113,42 @@ public final class RTModMatrix: @unchecked Sendable {
                 if src == .smoothRandom || via == .smoothRandom { meta.wantsSmoothRandom = true }
                 if src == .mseg || via == .mseg { meta.wantsMSEG = true }
                 if src == .mseg2 || via == .mseg2 { meta.wantsMSEG2 = true }
-                if src == .lfo1 || via == .lfo1 { meta.wantsLFO1 = true }
+                if src == .lfo1 || via == .lfo1 || src == .sampleAndHold || via == .sampleAndHold { meta.wantsLFO1 = true }
                 if src == .lfo2 || via == .lfo2 { meta.wantsLFO2 = true }
                 if src == .modEnv || via == .modEnv { meta.wantsModEnv = true }
 
                 let bit: UInt32 = UInt32(1) << UInt32(i)
+                let isGlobalOrSelfDest: Bool
                 switch entry.destination {
                 case .lfoRate, .lfoDepth:
                     meta.lfoSelfSlotMask |= bit
+                    isGlobalOrSelfDest = true
                 case .resonance, .chorusMix, .delayMix, .reverbMix, .vowel:
                     meta.globalSlotMask |= bit
+                    isGlobalOrSelfDest = true
                 case .cutoff, .wtMorph1, .wtMorph2:
                     meta.globalSlotMask |= bit
                     meta.voiceSlotMask |= bit
+                    isGlobalOrSelfDest = true
                 case .pitch1, .pitch2, .amp, .pan, .pwm1, .pwm2, .mix, .finePitch, .fm, .drive, .osc1Level, .osc2Level, .subLevel, .noiseLevel, .filterEnvAmount, .unisonDetune:
                     meta.voiceSlotMask |= bit
+                    isGlobalOrSelfDest = false
                 case .ampAttack, .ampDecay, .ampRelease, .filterAttack, .filterDecay, .filterRelease:
-                    break
+                    isGlobalOrSelfDest = false
+                }
+                if isGlobalOrSelfDest {
+                    func isVoiceSrc(_ s: ModSource?) -> Bool {
+                        switch s {
+                        case .velocity, .releaseVelocity, .keyTrack, .env1, .env2, .modEnv, .random,
+                             .mpeTimbre, .mpePressure, .mpePitchBend, .aftertouch:
+                            return true
+                        default:
+                            return false
+                        }
+                    }
+                    if isVoiceSrc(src) || isVoiceSrc(via) {
+                        meta.globalWantsVoiceSource = true
+                    }
                 }
             }
             counts[bank] = n
@@ -140,6 +162,7 @@ public final class RTModMatrix: @unchecked Sendable {
     /// Render thread. Linear rows do not call this.
     @inline(__always)
     public func lookup(bank: Int, slot: Int, source: Float) -> Float {
+        guard source.isFinite else { return 0 }
         let b = bank < 0 ? 0 : min(bank, Self.bankCount - 1)
         let s = slot < 0 ? 0 : min(slot, Self.capacity - 1)
         var x = source
@@ -147,9 +170,9 @@ public final class RTModMatrix: @unchecked Sendable {
         if x > 1 { x = 1 }
         let last = Float(Self.tableSize - 1)
         var scaled = (x + 1) * 0.5 * last
-        if scaled < 0 { scaled = 0 }
+        if !scaled.isFinite || scaled < 0 { scaled = 0 }
         if scaled > last { scaled = last }
-        let i0 = Int(scaled)
+        let i0 = min(Self.tableSize - 1, max(0, Int(scaled)))
         let i1 = i0 >= Self.tableSize - 1 ? Self.tableSize - 1 : i0 + 1
         let frac = scaled - Float(i0)
         let base = (b * Self.capacity + s) * Self.tableSize

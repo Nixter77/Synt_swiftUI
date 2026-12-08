@@ -11,13 +11,14 @@ import Foundation
 /// that would have entered the tanh clipper stays linear. Gain does not track
 /// individual waveform cycles (that would be another waveshaper).
 public final class CleanBus {
-    public static let capacity = 512
+    public static let capacity = 2048
     public static let lookahead = 256
     public static let threshold = AudioMath.cleanBusThreshold
 
     private var bufL = [Float](repeating: 0, count: CleanBus.capacity)
     private var bufR = [Float](repeating: 0, count: CleanBus.capacity)
     private var write = 0
+    public private(set) var currentLookahead: Int = CleanBus.lookahead
     private var env: Float = 0
     private var gain: Float = 1
     private var hold = 0
@@ -73,6 +74,7 @@ public final class CleanBus {
             hold -= 1
         } else {
             env = max(peak, env * envCoeff)
+            if env < 1.0e-30 { env = 0 }
         }
 
         let desired: Float = env > Self.threshold ? Self.threshold / env : 1
@@ -90,7 +92,7 @@ public final class CleanBus {
         if !gain.isFinite || gain < 0 { gain = 1 }
         if gain > 1 { gain = 1 }
 
-        let read = (write + Self.capacity - Self.lookahead) & (Self.capacity - 1)
+        let read = (write + Self.capacity - currentLookahead) & (Self.capacity - 1)
         write = (write + 1) & (Self.capacity - 1)
         return (bufL[read] * gain, bufR[read] * gain)
     }
@@ -98,6 +100,11 @@ public final class CleanBus {
     private func updateCoefficients(sampleRate: Float) {
         coeffRate = sampleRate
         let sr = Double(sampleRate)
+        if abs(sr - 44_100.0) < 0.5 {
+            currentLookahead = Self.lookahead
+        } else {
+            currentLookahead = max(32, min(Self.capacity - 4, Int((Double(Self.lookahead) * sr / 44_100.0).rounded())))
+        }
         envCoeff = Float(exp(-1.0 / (sr * 0.200)))
         attCoeff = Float(1.0 - exp(-1.0 / (sr * 0.0015)))
         relCoeff = Float(1.0 - exp(-1.0 / (sr * 0.150)))
@@ -112,7 +119,8 @@ public final class CleanBus {
             y1 = 0
             return 0
         }
-        y1 = y
-        return y
+        let flushed = abs(y) < 1.0e-30 ? 0.0 : y
+        y1 = flushed
+        return flushed
     }
 }

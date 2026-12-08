@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
 struct StepSequencerView: View {
     @Environment(\.theme) private var theme
     @ObservedObject var sequencer: StepSequencer
-    @ObservedObject var playhead: PlayheadModel
+    let playhead: PlayheadModel
     @Binding var bpm: Float
     @Binding var isPlaying: Bool
     
@@ -48,13 +48,7 @@ struct StepSequencerView: View {
                 .help("Export 16-step pattern to Standard MIDI File (.mid)")
             }
             
-            HStack(spacing: 4) {
-                ForEach(0..<16, id: \.self) { index in
-                    SeqStepButton(step: $sequencer.pattern.steps[index], index: index,
-                        isCurrentStep: playhead.step == index && sequencer.isPlaying)
-                        .opacity(index < sequencer.pattern.length ? 1.0 : 0.35)
-                }
-            }
+            SeqStepPadRow(sequencer: sequencer, playhead: playhead)
             
             HStack(spacing: 4) {
                 ForEach(0..<16, id: \.self) { index in
@@ -145,6 +139,28 @@ struct StepSequencerView: View {
     }
 }
 
+// MARK: - Isolated Playhead Pad Row
+
+/// Isolates `@ObservedObject var playhead` to the 16-pad row so 30 Hz step ticks
+/// don't re-evaluate the 48 note/velocity/tie cells or header controls.
+private struct SeqStepPadRow: View {
+    @ObservedObject var sequencer: StepSequencer
+    @ObservedObject var playhead: PlayheadModel
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(0..<16, id: \.self) { index in
+                SeqStepButton(
+                    step: $sequencer.pattern.steps[index],
+                    index: index,
+                    isCurrentStep: playhead.step == index && sequencer.isPlaying
+                )
+                .opacity(index < sequencer.pattern.length ? 1.0 : 0.35)
+            }
+        }
+    }
+}
+
 // MARK: - Sequencer Step Button
 
 struct SeqStepButton: View {
@@ -170,7 +186,7 @@ struct SeqStepButton: View {
                     if step.ratchet > 1 {
                         Text("\(step.ratchet)")
                             .font(.system(size: 8, weight: .bold))
-                            .foregroundColor(step.isActive ? .black : theme.accent)
+                            .foregroundColor(step.isActive ? theme.onAccent() : theme.accent)
                             .padding([.bottom, .trailing], 2)
                     }
                 }

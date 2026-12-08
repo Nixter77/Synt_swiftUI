@@ -43,6 +43,7 @@ public extension AudioEngine {
                     if bpm.isFinite {
                         cachedBPM = min(400, max(20, bpm))
                         externalBPMBits.store(cachedBPM.bitPattern, ordering: .releasing)
+                        refreshTempoSyncedRatesRT()
                     }
                 }
             }

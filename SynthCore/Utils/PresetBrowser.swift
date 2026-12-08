@@ -18,9 +18,18 @@ public enum PresetBrowser {
 
     public static var count: Int { list.count }
 
+    /// Pre-grouped factory presets by category (computed once instead of filtering on every menu redraw).
+    private static let groupedByCategory: [PresetCategory: [SynthPreset]] = {
+        var map: [PresetCategory: [SynthPreset]] = [:]
+        for category in PresetCategory.allCases {
+            map[category] = list.filter { $0.category == category }
+        }
+        return map
+    }()
+
     /// Factory presets of one category, in the same order as `list`.
     public static func presets(in category: PresetCategory) -> [SynthPreset] {
-        list.filter { $0.category == category }
+        groupedByCategory[category] ?? []
     }
 
     /// Favorites in browse order: factory list, then Expansion, then user presets.

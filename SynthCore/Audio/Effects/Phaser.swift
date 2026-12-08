@@ -342,9 +342,10 @@ public final class Phaser {
     ) -> Float {
         // Clamp coeff to open unit interval for stability
         let aC = max(-0.99, min(0.99, a))
-        let y = aC * x + x1 - aC * y1
+        var y = aC * x + x1 - aC * y1
+        if !y.isFinite || abs(y) < 1.0e-18 { y = 0 }
         x1 = x
-        y1 = finiteOrZero(y)
+        y1 = y
         return y1
     }
 

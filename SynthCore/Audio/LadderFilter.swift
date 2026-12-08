@@ -75,7 +75,7 @@ public struct LadderFilter {
         let y2 = Self.stage(y1, z: &z2, G: g)
         let y3 = Self.stage(y2, z: &z3, G: g)
         let y4 = Self.stage(y3, z: &z4, G: g)
-        if !y4.isFinite || !z1.isFinite || !z4.isFinite {
+        if !y4.isFinite || !z1.isFinite || !z2.isFinite || !z3.isFinite || !z4.isFinite {
             reset()
             return 0
         }

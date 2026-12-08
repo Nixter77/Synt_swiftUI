@@ -52,9 +52,7 @@ struct WhiteKeyView: View, Equatable {
                         endPoint: .bottom
                     )
                 )
-                .compositingGroup()
                 .shadow(color: theme.cardShadow.color, radius: 2, x: 0, y: 1)
-                .drawingGroup()
             
             // Top highlight for 3D bevel
             if !isPressed {
@@ -112,9 +110,7 @@ struct BlackKeyView: View, Equatable {
                         endPoint: .bottom
                     )
                 )
-                .compositingGroup()
                 .shadow(color: theme.cardShadow.color, radius: 2, x: 0, y: 1)
-                .drawingGroup()
             
             // Subtle top highlight
             VStack {

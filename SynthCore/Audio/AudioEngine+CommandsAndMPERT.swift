@@ -32,10 +32,10 @@ public extension AudioEngine {
 
     func processCommandQueue() {
         pullPresetSnapshotRT()
-        commandQueue.drain(limit: 128) { [self] command in
+        commandQueue.drain(limit: 512) { [self] command in
             handleCommand(command)
         }
-        midiQueue.drain(limit: 128) { [self] command in
+        midiQueue.drain(limit: 512) { [self] command in
             handleCommand(command)
         }
         if midiResetRequested.exchange(false, ordering: .acquiringAndReleasing) {
@@ -87,12 +87,13 @@ public extension AudioEngine {
                 handleNoteOff(midiNote: midiNote, channel: channel, releaseVelocity: releaseVelocity)
             case .mpePitchBend(let channel, let value):
                 let ch = Int(channel & 15)
-                mpeChannelStates[ch].pitchBend = value
-                let mul = exp2(Double(value) * Double(cachedMpePitchBendRange) / 12.0)
+                let clamped = value.isFinite ? max(-1, min(1, value)) : 0
+                mpeChannelStates[ch].pitchBend = clamped
+                let mul = exp2(Double(clamped) * Double(cachedMpePitchBendRange) / 12.0)
                 mpeChannelStates[ch].pitchBendMultiplier = mul
                 for i in 0..<AudioEngine.maxVoices {
                     if voices[i].isActive && voices[i].midiChannel == channel {
-                        voices[i].mpePitchBend = value
+                        voices[i].mpePitchBend = clamped
                         voices[i].mpePitchBendMultiplier = mul
                     }
                 }
@@ -160,10 +161,6 @@ public extension AudioEngine {
                 aftertouchTarget = 0
                 aftertouchSmoothed = 0
                 resetExpressionControllersRT()
-                cachedMacro1 = 0
-                cachedMacro2 = 0
-                cachedMacro3 = 0
-                cachedMacro4 = 0
                 for i in 0..<16 {
                     mpeChannelStates[i] = MPEChannelState()
                 }
@@ -184,12 +181,13 @@ public extension AudioEngine {
                 filterR.reset()
                 lfo.reset()
             case .arpKeyDown(let midiNote):
+                let activeBeforeEmpty = cachedArpLatch ? latchedKeysForArp.isEmpty : heldKeysForArp.isEmpty
                 if cachedArpLatch && heldKeysForArp.isEmpty {
                     latchedKeysForArp.removeAll()
                     playedKeysForArp.removeAll(keepingCapacity: true)
                 }
                 heldKeysForArp.insert(midiNote)
-                if !playedKeysForArp.contains(midiNote) {
+                if !playedKeysForArp.contains(midiNote) && playedKeysForArp.count < 128 {
                     playedKeysForArp.append(midiNote)
                 }
                 arp.mode = cachedArpMode
@@ -200,6 +198,14 @@ public extension AudioEngine {
                     arp.setHeldKeys(latchedKeysForArp, playedOrder: playedKeysForArp)
                 } else {
                     arp.setHeldKeys(heldKeysForArp, playedOrder: playedKeysForArp)
+                }
+                // Fire first arp note immediately when transitioning 0 -> 1 keys in free/internal mode
+                // (eliminates up to 500 ms waiting for the next free-running clock boundary).
+                if activeBeforeEmpty && !usesHostTransport && cachedSyncSource != .midiClock {
+                    let bpm = cachedBPM
+                    let spb = sampleRate * 60.0 / Double(max(20, bpm))
+                    samplesPerTick = spb * (4.0 / Double(cachedArpRate.denominator))
+                    clockPhase = currentArpStepDuration()
                 }
             case .arpKeyUp(let midiNote):
                 heldKeysForArp.remove(midiNote)
@@ -216,7 +222,8 @@ public extension AudioEngine {
     }
 
     func applySingleParameterRT(target: MIDIControlTarget, rawValue: UInt8) {
-        let norm = Float(rawValue) / 127.0
+        let norm = Float(min(rawValue, 127)) / 127.0
+        hasActiveCCSmoothers = true
         switch target {
         case .cutoff:
             cachedFilterCutoff = 20.0 * pow(1000.0, norm)

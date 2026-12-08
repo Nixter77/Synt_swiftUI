@@ -73,14 +73,18 @@ public final class FXPresetManager: ObservableObject {
         directory.appendingPathComponent("\(kind.rawValue).json")
     }
 
+    private static let maxFXPresetFileBytes = 256 * 1024
+    private static let maxPresetsPerKind = 256
+
     private func read(_ kind: FXKind) -> [FXPreset] {
         let url = file(for: kind)
-        guard let data = try? Data(contentsOf: url) else { return [] }
+        guard let data = try? PresetManager.readBoundedFile(at: url, maxBytes: Self.maxFXPresetFileBytes) else { return [] }
         guard let decoded = try? JSONDecoder().decode([FXPreset].self, from: data) else { return [] }
-        return decoded.filter { !$0.isFactory }.map { item in
+        return decoded.filter { !$0.isFactory }.prefix(Self.maxPresetsPerKind).map { item in
             var copy = item
             copy.kind = kind
             copy.isFactory = false
+            copy.name = String(item.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
             copy.values = FXPreset.clamp(kind: kind, values: item.values)
             copy.ints = FXPreset.clampInts(kind: kind, ints: item.ints)
             return copy

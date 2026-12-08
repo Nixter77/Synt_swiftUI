@@ -10,7 +10,12 @@ public class DelayEffect {
 
     public var delayTime: Float = 0.3 {
         didSet {
-            delay.delayTime = TimeInterval(delayTime)
+            let clamped = delayTime.isFinite ? max(0.001, min(2.0, delayTime)) : 0.3
+            if clamped != delayTime {
+                delayTime = clamped
+                return
+            }
+            delay.delayTime = TimeInterval(clamped)
         }
     }
 
@@ -28,7 +33,12 @@ public class DelayEffect {
 
     public var wetDryMix: Float = 0.0 {
         didSet {
-            delay.wetDryMix = wetDryMix
+            let clamped = wetDryMix.isFinite ? max(0.0, min(100.0, wetDryMix)) : 0.0
+            if clamped != wetDryMix {
+                wetDryMix = clamped
+                return
+            }
+            delay.wetDryMix = clamped
         }
     }
 

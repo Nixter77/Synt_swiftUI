@@ -68,6 +68,7 @@ private func resolveKnobModDestination(target: MIDIControlTarget?, label: String
 }
 
 private struct KnobInteractiveModifier: ViewModifier {
+    @Environment(\.patchHistory) private var patchHistory
     @Binding var value: Float
     let range: ClosedRange<Float>
     let defaultValue: Float?
@@ -77,6 +78,8 @@ private struct KnobInteractiveModifier: ViewModifier {
     @State private var dragAnchorTranslationY: CGFloat = 0
     @State private var dragFine = false
     @State private var didResetOnOptionClick = false
+
+    private var activeHistory: PatchHistoryManager { patchHistory ?? PatchHistoryManager.shared }
 
     func body(content: Content) -> some View {
         content
@@ -93,7 +96,7 @@ private struct KnobInteractiveModifier: ViewModifier {
                             dragStart = value
                             dragAnchorTranslationY = 0
                             dragFine = NSEvent.modifierFlags.contains(.shift)
-                            PatchHistoryManager.shared.onDragStart()
+                            activeHistory.onDragStart()
                         }
                         guard !didResetOnOptionClick else { return }
                         let fine = NSEvent.modifierFlags.contains(.shift)
@@ -118,7 +121,7 @@ private struct KnobInteractiveModifier: ViewModifier {
                         dragStart = nil
                         dragAnchorTranslationY = 0
                         dragFine = false
-                        PatchHistoryManager.shared.onDragEnd()
+                        activeHistory.onDragEnd()
                     }
             )
             .simultaneousGesture(
@@ -134,9 +137,9 @@ private struct KnobInteractiveModifier: ViewModifier {
               value != targetValue else {
             return
         }
-        PatchHistoryManager.shared.onDragStart()
+        activeHistory.onDragStart()
         value = targetValue
-        PatchHistoryManager.shared.onDragEnd()
+        activeHistory.onDragEnd()
     }
 }
 
@@ -184,21 +187,11 @@ struct KnobView: View {
         case "morph 2": return .wtMorph2
         case "pw", "pw 1": return .pwm1
         case "pw 2": return .pwm2
-        case "detune", "detune 1": return .pitch1
+        case "detune 1": return .pitch1
         case "detune 2": return .pitch2
-        case "mix": return .mix
-        case "rate": return .lfoRate
-        case "depth": return .lfoDepth
-        case "attack": return .attack
-        case "decay": return .decay
-        case "sustain": return .sustain
-        case "release": return .release
         case "env": return .filterEnvelopeAmount
         case "room": return .reverbRoomSize
         case "shimmer": return .reverbShimmer
-        case "time": return .delayTime
-        case "feedback", "fdbk": return .delayFeedback
-        case "drive": return .distortionDrive
         case "bright": return .macro1
         case "timbre": return .macro2
         case "motion": return .macro3
@@ -263,25 +256,23 @@ private struct KnobBody: View, Equatable {
                 KnobDiscShadow(diameter: knobSize + 4, themeID: theme.id)
                 .equatable()
 
+                KnobChrome(
+                    fraction: fraction,
+                    angle: rotationAngle,
+                    diameter: knobSize,
+                    centeredFill: range.lowerBound < 0 && range.upperBound > 0,
+                    modulationAmount: modulationAmount
+                )
                 if modulationAmount != 0, let dest = resolvedDestination {
-                    TimelineView(.periodic(from: .now, by: 1.0 / 30.0)) { _ in
-                        KnobChrome(
-                            fraction: fraction,
-                            angle: rotationAngle,
-                            diameter: knobSize,
-                            centeredFill: range.lowerBound < 0 && range.upperBound > 0,
-                            modulationAmount: modulationAmount,
-                            liveModulation: liveModulationSnapshot?.value(for: dest) ?? 0
-                        )
-                    }
-                } else {
-                    KnobChrome(
+                    KnobLiveModDot(
                         fraction: fraction,
-                        angle: rotationAngle,
                         diameter: knobSize,
-                        centeredFill: range.lowerBound < 0 && range.upperBound > 0,
-                        modulationAmount: modulationAmount
+                        destination: dest,
+                        snapshot: liveModulationSnapshot
                     )
+                }
+                if let target {
+                    KnobMIDILearnRing(target: target, diameter: knobSize)
                 }
                 if !modulated.isEmpty {
                     Circle()
@@ -402,27 +393,24 @@ private struct LargeKnobBody: View, Equatable {
                         .rotationEffect(Angle(degrees: angle))
                 }
 
+                KnobChrome(
+                    fraction: fraction,
+                    angle: rotationAngle,
+                    diameter: knobSize,
+                    indicatorWidth: 4,
+                    centeredFill: range.lowerBound < 0 && range.upperBound > 0,
+                    modulationAmount: modulationAmount
+                )
                 if modulationAmount != 0, let dest = resolvedDestination {
-                    TimelineView(.periodic(from: .now, by: 1.0 / 30.0)) { _ in
-                        KnobChrome(
-                            fraction: fraction,
-                            angle: rotationAngle,
-                            diameter: knobSize,
-                            indicatorWidth: 4,
-                            centeredFill: range.lowerBound < 0 && range.upperBound > 0,
-                            modulationAmount: modulationAmount,
-                            liveModulation: liveModulationSnapshot?.value(for: dest) ?? 0
-                        )
-                    }
-                } else {
-                    KnobChrome(
+                    KnobLiveModDot(
                         fraction: fraction,
-                        angle: rotationAngle,
                         diameter: knobSize,
-                        indicatorWidth: 4,
-                        centeredFill: range.lowerBound < 0 && range.upperBound > 0,
-                        modulationAmount: modulationAmount
+                        destination: dest,
+                        snapshot: liveModulationSnapshot
                     )
+                }
+                if let target {
+                    KnobMIDILearnRing(target: target, diameter: knobSize)
                 }
                 if !modulated.isEmpty {
                     Circle()
@@ -523,14 +511,6 @@ struct KnobChrome: View {
                     .stroke(theme.aMod, style: StrokeStyle(lineWidth: 3.0, lineCap: .round))
                     .rotationEffect(.degrees(135))
                     .frame(width: diameter - 6, height: diameter - 6)
-
-                let liveFrac = max(0, min(1, fraction + CGFloat(liveModulation) / 2.0))
-                let liveAng = -135 + Double(liveFrac) * 270
-                Circle()
-                    .fill(theme.accent)
-                    .frame(width: 4, height: 4)
-                    .offset(y: -(diameter - 6) / 2)
-                    .rotationEffect(.degrees(liveAng))
             }
 
             Rectangle()
@@ -659,6 +639,47 @@ struct KnobValueField: View {
     }
 }
 
+/// Live modulation indicator dot isolated inside its own 30 Hz TimelineView so static
+/// `KnobChrome` gradients and arcs never re-render while modulation is running.
+private struct KnobLiveModDot: View {
+    @Environment(\.theme) private var theme
+    let fraction: CGFloat
+    let diameter: CGFloat
+    let destination: ModDestination
+    let snapshot: LiveModulationSnapshot?
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1.0 / 30.0)) { _ in
+            let liveMod = snapshot?.value(for: destination) ?? 0
+            let liveFrac = max(0, min(1, fraction + CGFloat(liveMod) / 2.0))
+            let liveAng = -135 + Double(liveFrac) * 270
+            Circle()
+                .fill(theme.accent)
+                .frame(width: 4, height: 4)
+                .offset(y: -(diameter - 6) / 2)
+                .rotationEffect(.degrees(liveAng))
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Visual ring shown while MIDI CC Learn is waiting for a controller on this knob.
+private struct KnobMIDILearnRing: View {
+    @Environment(\.theme) private var theme
+    @ObservedObject private var store = MIDICCLearnStore.shared
+    let target: MIDIControlTarget
+    let diameter: CGFloat
+
+    var body: some View {
+        if store.learningTarget == target {
+            Circle()
+                .stroke(theme.aMod, style: StrokeStyle(lineWidth: 2, dash: [4, 2]))
+                .frame(width: diameter + 4, height: diameter + 4)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
 /// Static knob well. Parent redraws skip this when the diameter is unchanged.
 private struct KnobDiscShadow: View, Equatable {
     @Environment(\.theme) private var theme
@@ -673,9 +694,7 @@ private struct KnobDiscShadow: View, Equatable {
         Circle()
             .fill(theme.inset)
             .frame(width: diameter, height: diameter)
-            .compositingGroup()
             .shadow(color: theme.knobShadow.color, radius: theme.knobShadow.radius, x: 0, y: theme.knobShadow.y)
-            .drawingGroup()
     }
 }
 

@@ -11,6 +11,8 @@ import Combine
 class KeyboardHandler: ObservableObject {
     /// Not @Published: AudioEngine.keyDisplay drives the lit keys.
     var pressedKeys: Set<Int> = []
+    /// Notes currently held via on-screen mouse/pointer interaction (kept separate from hardware keys).
+    private var mousePressedKeys: Set<Int> = []
     @Published var baseOctave: Int = 4
 
     weak var audioEngine: AudioEngine?
@@ -67,7 +69,7 @@ class KeyboardHandler: ObservableObject {
         }
 
         resignObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.didResignKeyNotification,
+            forName: NSApplication.didResignActiveNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
@@ -100,11 +102,15 @@ class KeyboardHandler: ObservableObject {
 
         if event.type == .keyUp {
             if let midiNote = physicalKeyToNote.removeValue(forKey: code) {
-                pressedKeys.remove(midiNote)
-                audioEngine?.noteOff(midiNote: midiNote)
+                let stillHeld = physicalKeyToNote.values.contains(midiNote) || mousePressedKeys.contains(midiNote)
+                if !stillHeld {
+                    pressedKeys.remove(midiNote)
+                    audioEngine?.noteOff(midiNote: midiNote)
+                }
                 return nil
             }
-            if event.modifierFlags.contains(.command) || Self.ignoresTyping(firstResponder: event.window?.firstResponder) {
+            if !event.modifierFlags.intersection([.command, .control, .option]).isEmpty
+                || Self.ignoresTyping(firstResponder: event.window?.firstResponder) {
                 return event
             }
             return isOurKey ? nil : event
@@ -112,7 +118,8 @@ class KeyboardHandler: ObservableObject {
 
         guard event.type == .keyDown else { return event }
 
-        if event.modifierFlags.contains(.command) || Self.ignoresTyping(firstResponder: event.window?.firstResponder) {
+        if !event.modifierFlags.intersection([.command, .control, .option]).isEmpty
+            || Self.ignoresTyping(firstResponder: event.window?.firstResponder) {
             return event
         }
 
@@ -143,15 +150,24 @@ class KeyboardHandler: ObservableObject {
 
     func octaveUp() {
         if baseOctave < 7 {
-            releaseAllNotes()
+            releaseKeyboardNotes()
             baseOctave += 1
         }
     }
 
     func octaveDown() {
         if baseOctave > 0 {
-            releaseAllNotes()
+            releaseKeyboardNotes()
             baseOctave -= 1
+        }
+    }
+
+    private func releaseKeyboardNotes() {
+        let notes = Set(physicalKeyToNote.values)
+        physicalKeyToNote.removeAll()
+        for midiNote in notes where !mousePressedKeys.contains(midiNote) {
+            pressedKeys.remove(midiNote)
+            audioEngine?.noteOff(midiNote: midiNote)
         }
     }
 
@@ -160,10 +176,12 @@ class KeyboardHandler: ObservableObject {
             audioEngine?.noteOff(midiNote: midiNote)
         }
         pressedKeys.removeAll()
+        mousePressedKeys.removeAll()
         physicalKeyToNote.removeAll()
     }
 
     func noteOn(midiNote: Int) {
+        mousePressedKeys.insert(midiNote)
         if !pressedKeys.contains(midiNote) {
             pressedKeys.insert(midiNote)
             audioEngine?.noteOn(midiNote: midiNote)
@@ -171,7 +189,10 @@ class KeyboardHandler: ObservableObject {
     }
 
     func noteOff(midiNote: Int) {
-        pressedKeys.remove(midiNote)
-        audioEngine?.noteOff(midiNote: midiNote)
+        mousePressedKeys.remove(midiNote)
+        if !physicalKeyToNote.values.contains(midiNote) {
+            pressedKeys.remove(midiNote)
+            audioEngine?.noteOff(midiNote: midiNote)
+        }
     }
 }

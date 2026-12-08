@@ -4,6 +4,7 @@
 //
 
 import SwiftUI
+import SynthCore
 
 /// X runs left to right across −1…1. Y grows downward, so the top of the pad is +1.
 func macroXYValues(x: Double, y: Double, width: Double, height: Double) -> (macro1: Float, macro2: Float) {
@@ -16,10 +17,14 @@ func macroXYValues(x: Double, y: Double, width: Double, height: Double) -> (macr
 
 struct MacroXYPad: View {
     @Environment(\.theme) private var theme
+    @Environment(\.patchHistory) private var patchHistory
     @Binding var macro1: Float
     @Binding var macro2: Float
     var labelX: String = "M1"
     var labelY: String = "M2"
+    @State private var isDragging = false
+
+    private var activeHistory: PatchHistoryManager { patchHistory ?? PatchHistoryManager.shared }
 
     var body: some View {
         Color.clear
@@ -53,15 +58,35 @@ struct MacroXYPad: View {
                     }
                     .contentShape(Rectangle())
                     .gesture(
-                        DragGesture(minimumDistance: 0).onChanged { value in
-                            let mapped = macroXYValues(
-                                x: Double(value.location.x),
-                                y: Double(value.location.y),
-                                width: Double(width),
-                                height: Double(height)
-                            )
-                            macro1 = mapped.macro1
-                            macro2 = mapped.macro2
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                if !isDragging {
+                                    isDragging = true
+                                    activeHistory.onDragStart()
+                                }
+                                let mapped = macroXYValues(
+                                    x: Double(value.location.x),
+                                    y: Double(value.location.y),
+                                    width: Double(width),
+                                    height: Double(height)
+                                )
+                                macro1 = mapped.macro1
+                                macro2 = mapped.macro2
+                            }
+                            .onEnded { _ in
+                                if isDragging {
+                                    isDragging = false
+                                    activeHistory.onDragEnd()
+                                }
+                            }
+                    )
+                    .simultaneousGesture(
+                        TapGesture(count: 2).onEnded {
+                            guard macro1 != 0 || macro2 != 0 else { return }
+                            activeHistory.onDragStart()
+                            macro1 = 0
+                            macro2 = 0
+                            activeHistory.onDragEnd()
                         }
                     )
                 }

@@ -43,6 +43,11 @@ public final class AtomicKeyBits: @unchecked Sendable {
         (lo.load(ordering: .relaxed), hi.load(ordering: .relaxed))
     }
 
+    /// Atomically reads and clears all bits (used for transient staccato key-flash pulses).
+    public func takeAndClearBits() -> (lo: UInt64, hi: UInt64) {
+        (lo.exchange(0, ordering: .relaxed), hi.exchange(0, ordering: .relaxed))
+    }
+
     public static func notes(lo: UInt64, hi: UInt64) -> Set<Int> {
         var out = Set<Int>()
         for i in 0..<64 {

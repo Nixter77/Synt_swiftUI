@@ -12,6 +12,7 @@ public enum KnobValueParser {
     /// `k` / `kHz` scale by 1000. `ms` scales by 1/1000 when `format` is seconds.
     /// `%` scales by 1/100 when `range` is 0…1. The result is clamped into `range`.
     public static func parse(_ text: String, format: String, range: ClosedRange<Float>) -> Float? {
+        guard text.count <= 64 else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return nil }
         let compact = trimmed

@@ -137,39 +137,43 @@ public extension AudioEngine {
 
     /// One sample of the zipper glide. An idle parameter is left untouched.
     @inline(__always)
-    func glideToward(_ value: inout Float, target: Float, coeff: Float) {
+    func glideToward(_ value: inout Float, target: Float, coeff: Float, active: inout Bool) {
         let delta = target - value
         if abs(delta) < 1e-6 {
             if value != target { value = target }
             return
         }
         value += delta * coeff
+        active = true
     }
 
     func advanceCCSmoothers() {
+        guard hasActiveCCSmoothers else { return }
         let coeff = ccSmoothingCoeff()
-        glideToward(&ccPanRT, target: ccPanTarget, coeff: coeff)
-        glideToward(&oscillator1.pulseWidth, target: ccPwm1Target, coeff: coeff)
-        glideToward(&oscillator2.pulseWidth, target: ccPwm2Target, coeff: coeff)
-        glideToward(&oscillator1.detune, target: ccDetune1Target, coeff: coeff)
-        glideToward(&oscillator2.detune, target: ccDetune2Target, coeff: coeff)
-        glideToward(&oscillator2.volume, target: ccMixTarget, coeff: coeff)
-        glideToward(&lfo.rate, target: ccLfoRateTarget, coeff: coeff)
-        glideToward(&envelope.attack, target: ccAttackTarget, coeff: coeff)
-        glideToward(&envelope.decay, target: ccDecayTarget, coeff: coeff)
-        glideToward(&envelope.sustain, target: ccSustainTarget, coeff: coeff)
-        glideToward(&envelope.release, target: ccReleaseTarget, coeff: coeff)
-        glideToward(&filterEnvelope.attack, target: ccFilterAttackTarget, coeff: coeff)
+        var stillActive = false
+        glideToward(&ccPanRT, target: ccPanTarget, coeff: coeff, active: &stillActive)
+        glideToward(&oscillator1.pulseWidth, target: ccPwm1Target, coeff: coeff, active: &stillActive)
+        glideToward(&oscillator2.pulseWidth, target: ccPwm2Target, coeff: coeff, active: &stillActive)
+        glideToward(&oscillator1.detune, target: ccDetune1Target, coeff: coeff, active: &stillActive)
+        glideToward(&oscillator2.detune, target: ccDetune2Target, coeff: coeff, active: &stillActive)
+        glideToward(&oscillator2.volume, target: ccMixTarget, coeff: coeff, active: &stillActive)
+        glideToward(&lfo.rate, target: ccLfoRateTarget, coeff: coeff, active: &stillActive)
+        glideToward(&envelope.attack, target: ccAttackTarget, coeff: coeff, active: &stillActive)
+        glideToward(&envelope.decay, target: ccDecayTarget, coeff: coeff, active: &stillActive)
+        glideToward(&envelope.sustain, target: ccSustainTarget, coeff: coeff, active: &stillActive)
+        glideToward(&envelope.release, target: ccReleaseTarget, coeff: coeff, active: &stillActive)
+        glideToward(&filterEnvelope.attack, target: ccFilterAttackTarget, coeff: coeff, active: &stillActive)
         cachedFilterAttack = filterEnvelope.attack
-        glideToward(&filterEnvelope.decay, target: ccFilterDecayTarget, coeff: coeff)
+        glideToward(&filterEnvelope.decay, target: ccFilterDecayTarget, coeff: coeff, active: &stillActive)
         cachedFilterDecay = filterEnvelope.decay
-        glideToward(&filterEnvelope.sustain, target: ccFilterSustainTarget, coeff: coeff)
+        glideToward(&filterEnvelope.sustain, target: ccFilterSustainTarget, coeff: coeff, active: &stillActive)
         cachedFilterSustain = filterEnvelope.sustain
-        glideToward(&filterEnvelope.release, target: ccFilterReleaseTarget, coeff: coeff)
+        glideToward(&filterEnvelope.release, target: ccFilterReleaseTarget, coeff: coeff, active: &stillActive)
         cachedFilterRelease = filterEnvelope.release
-        glideToward(&oscillator1.wavetableMorph, target: ccWtMorph1Target, coeff: coeff)
-        glideToward(&oscillator2.wavetableMorph, target: ccWtMorph2Target, coeff: coeff)
-        glideToward(&cachedLfoDepth, target: ccLfoDepthTarget, coeff: coeff)
+        glideToward(&oscillator1.wavetableMorph, target: ccWtMorph1Target, coeff: coeff, active: &stillActive)
+        glideToward(&oscillator2.wavetableMorph, target: ccWtMorph2Target, coeff: coeff, active: &stillActive)
+        glideToward(&cachedLfoDepth, target: ccLfoDepthTarget, coeff: coeff, active: &stillActive)
+        hasActiveCCSmoothers = stillActive
     }
 
     /// Copy the values `applyPreset` just wrote, so the next sample does not glide.
@@ -192,6 +196,7 @@ public extension AudioEngine {
         ccWtMorph1Target = oscillator1.wavetableMorph
         ccWtMorph2Target = oscillator2.wavetableMorph
         ccLfoDepthTarget = cachedLfoDepth
+        hasActiveCCSmoothers = false
     }
 
     func disarmCCTakeover() {
@@ -200,6 +205,38 @@ public extension AudioEngine {
         for i in 0..<128 {
             (ccLastRaw + i).pointee.store(255, ordering: .relaxed)
         }
+        ccCaughtMainLo = 0
+        ccCaughtMainHi = 0
+        for i in 0..<128 {
+            ccLastRawMain[i] = 255
+        }
+    }
+
+    /// Main-thread-only soft takeover check so UI CC mirror never races with RT `ccLastRaw`.
+    func ccTakeoverShouldApplyMain(cc: UInt8, raw: UInt8, current: Float, target: MIDIControlTarget) -> Bool {
+        let n = Int(cc & 127)
+        let caught: Bool
+        if n < 64 {
+            caught = (ccCaughtMainLo & (UInt64(1) << n)) != 0
+        } else {
+            caught = (ccCaughtMainHi & (UInt64(1) << (n - 64))) != 0
+        }
+        if caught { return true }
+        let position = target.rawMIDI(matching: current)
+        let rawI = Int(raw & 127)
+        let last = Int(ccLastRawMain[n])
+        let within = abs(rawI - position) <= 1
+        let crossed = last != 255 && last != rawI && (last - position) * (rawI - position) <= 0
+        ccLastRawMain[n] = UInt8(rawI)
+        if within || crossed {
+            if n < 64 {
+                ccCaughtMainLo |= (UInt64(1) << n)
+            } else {
+                ccCaughtMainHi |= (UInt64(1) << (n - 64))
+            }
+            return true
+        }
+        return false
     }
 
     func isCCCaught(_ cc: UInt8) -> Bool {

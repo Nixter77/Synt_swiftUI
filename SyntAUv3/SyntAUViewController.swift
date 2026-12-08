@@ -99,7 +99,6 @@ public final class SyntAUViewController: AUViewController, AUAudioUnitFactory {
         if hostingView != nil && hostedSurface === surface { return }
         hostingView?.removeFromSuperview()
         let root = PluginScreen(surface: surface)
-            .environment(\.theme, Theme.baseline)
         let hosted = NSHostingView(rootView: root)
         hosted.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(hosted)
@@ -123,6 +122,8 @@ final class AUParameterSurface: ObservableObject {
     @Published private(set) var layout: PluginLayout
     /// SYNT_19 R15-8: controller MPE override (nil = none).
     @Published private(set) var mpeOverrideSummary: String?
+    /// Per-instance undo/redo history so multiple AUv3 instances in one DAW never clobber each other.
+    let history = PatchHistoryManager()
     private var mpeSummaryCancellable: AnyCancellable?
     private let audioUnit: SyntAudioUnit
     let liveModulation: LiveModulationSnapshot
@@ -130,6 +131,9 @@ final class AUParameterSurface: ObservableObject {
     private var stateObserver: NSObjectProtocol?
     private var chromeObserver: NSObjectProtocol?
     private var applyingFromHost = false
+    /// Coalesced host automation updates (~60 Hz UI refresh instead of rebuilding SwiftUI per packet).
+    private var pendingHostUpdates: [SynthParameterAddress: AUValue] = [:]
+    private var hostFlushScheduled = false
     var onChromeChange: (() -> Void)?
 
     var respondsToProgramChange: Bool {
@@ -222,13 +226,19 @@ final class AUParameterSurface: ObservableObject {
     func userSetPreset(_ newValue: SynthPreset) {
         let old = preset
         preset = newValue
-        PatchHistoryManager.shared.recordChange(from: old, to: newValue)
+        history.recordChange(from: old, to: newValue)
         guard !applyingFromHost, let tree = audioUnit.parameterTree, let observerToken else { return }
         for address in SynthParameterAddress.allCases {
             let before = old.parameterValue(for: address)
             let after = newValue.parameterValue(for: address)
             if before != after {
-                tree.parameter(withAddress: address.rawValue)?.setValue(after, originator: observerToken)
+                if let param = tree.parameter(withAddress: address.rawValue) {
+                    param.setValue(after, originator: observerToken)
+                } else {
+                    // Unpublished addressed params (e.g. Reverb Mix/Room) bypass the AU tree
+                    // while still reaching RT DSP and fullState.
+                    audioUnit.setUnpublishedAddressedParameter(address, value: after)
+                }
             }
         }
         if old.withAddressedKnobsParked() != newValue.withAddressedKnobsParked() {
@@ -236,11 +246,40 @@ final class AUParameterSurface: ObservableObject {
         }
     }
 
+    func performUndo() {
+        if let (restored, _) = history.undo() {
+            userSetPreset(restored)
+        }
+    }
+
+    func performRedo() {
+        if let (restored, _) = history.redo() {
+            userSetPreset(restored)
+        }
+    }
+
     private func hostSet(address: AUParameterAddress, value: AUValue) {
         guard let parameter = SynthParameterAddress(rawValue: address) else { return }
+        pendingHostUpdates[parameter] = value
+        guard !hostFlushScheduled else { return }
+        hostFlushScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
+            MainActor.assumeIsolated {
+                self?.flushPendingHostUpdates()
+            }
+        }
+    }
+
+    private func flushPendingHostUpdates() {
+        hostFlushScheduled = false
+        guard !pendingHostUpdates.isEmpty else { return }
+        let updates = pendingHostUpdates
+        pendingHostUpdates.removeAll(keepingCapacity: true)
         applyingFromHost = true
         var next = preset
-        next.setParameterValue(value, for: parameter)
+        for (parameter, value) in updates {
+            next.setParameterValue(value, for: parameter)
+        }
         preset = next
         applyingFromHost = false
     }
@@ -256,85 +295,166 @@ final class AUParameterSurface: ObservableObject {
 
 private struct PluginScreen: View {
     @ObservedObject var surface: AUParameterSurface
+    @ObservedObject private var history: PatchHistoryManager
+    @StateObject private var themeStore = ThemeStore()
+
+    private let topBarHeight: CGFloat = 28
+
+    init(surface: AUParameterSurface) {
+        self.surface = surface
+        self._history = ObservedObject(wrappedValue: surface.history)
+    }
 
     var body: some View {
+        let theme = Theme.all[themeStore.id]
+        let baseSize = AUPluginMetrics.preferredSize(layout: surface.layout, zoom: .p100)
         GeometryReader { geo in
-            ZStack(alignment: .topTrailing) {
-                Theme.baseline.bg.ignoresSafeArea()
-                SynthControlGrid(
-                    preset: Binding(
-                        get: { surface.preset },
-                        set: { surface.userSetPreset($0) }
-                    ),
-                    layout: surface.layout,
-                    metering: surface.meteringState
-                )
-                .environment(\.liveModulation, surface.liveModulation)
-                .frame(width: max(geo.size.width, 1), height: max(geo.size.height, 1), alignment: .top)
+            let scaleX = max(geo.size.width, 1) / max(baseSize.width, 1)
+            let scaleY = max(geo.size.height, 1) / max(baseSize.height, 1)
+            let scale = min(scaleX, scaleY)
 
-                HStack(spacing: 4) {
-                    DynamicsStatusReadout(metering: surface.meteringState)
-                    Menu {
-                        ForEach(PluginZoom.allCases, id: \.self) { zoom in
-                            Button("\(zoom.rawValue)%") { surface.setZoom(zoom) }
-                        }
-                    } label: {
-                        Text("\(surface.zoom.rawValue)%")
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .foregroundColor(Theme.baseline.textDim)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 4)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .help("Zoom")
-                    .accessibilityIdentifier("pluginZoomMenu")
+            ZStack(alignment: .topLeading) {
+                theme.bg.ignoresSafeArea()
 
-                    Menu {
-                        Toggle("Program Change", isOn: Binding(
-                            get: { surface.respondsToProgramChange },
-                            set: { surface.respondsToProgramChange = $0 }
-                        ))
-                        PerformanceSettingsToggles(
-                            touch: Binding(
-                                get: { surface.keyboardTouch },
-                                set: { surface.keyboardTouch = $0 }
-                            ),
-                            respondToExpression: Binding(
-                                get: { surface.globalExpressionCC },
-                                set: { surface.globalExpressionCC = $0 }
-                            ),
-                            onChange: {
-                                PerformanceSettings.save(
-                                    touch: surface.keyboardTouch,
-                                    expression: surface.globalExpressionCC
-                                )
-                            }
-                        )
-                        if let summary = surface.mpeOverrideSummary {
-                            Divider()
-                            Text(summary)
-                            Button("Reset to My Settings") { surface.resetControllerMPEOverrides() }
-                                .accessibilityIdentifier("pluginResetMPEOverrides")
-                        }
-                    } label: {
-                        Image(systemName: surface.mpeOverrideSummary == nil ? "gearshape" : "gearshape.fill")
-                            .font(.system(size: 13))
-                            .foregroundColor(Theme.baseline.textDim)
-                            .padding(6)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .help("Settings")
+                VStack(spacing: 0) {
+                    topUtilityBar(theme: theme)
+                        .frame(height: topBarHeight)
+
+                    SynthControlGrid(
+                        preset: Binding(
+                            get: { surface.preset },
+                            set: { surface.userSetPreset($0) }
+                        ),
+                        layout: surface.layout,
+                        metering: surface.meteringState
+                    )
+                    .frame(width: baseSize.width, height: max(1, baseSize.height - topBarHeight), alignment: .top)
                 }
-                .padding(6)
+                .frame(width: baseSize.width, height: baseSize.height, alignment: .topLeading)
+                .scaleEffect(scale, anchor: .topLeading)
             }
         }
+        .environment(\.theme, theme)
+        .environment(\.liveModulation, surface.liveModulation)
+        .environment(\.patchHistory, surface.history)
+        .environmentObject(themeStore)
+        .preferredColorScheme(themeStore.id == .studio ? .dark : .light)
         .onAppear {
             let activeSurface = surface
-            PatchHistoryManager.shared.registerPresetProvider { [weak activeSurface] in
+            surface.history.registerPresetProvider { [weak activeSurface] in
                 activeSurface?.preset ?? .defaultPreset
             }
+        }
+    }
+
+    private func topUtilityBar(theme: Theme) -> some View {
+        HStack(spacing: 8) {
+            Text("SYNT")
+                .font(theme.monoFont(size: 11, weight: .bold))
+                .foregroundStyle(
+                    LinearGradient(
+                        colors: [theme.logoA, theme.logoB],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+
+            Text(surface.preset.name)
+                .themeCaption(theme, size: 10, weight: .semibold)
+                .foregroundColor(theme.textDim)
+                .lineLimit(1)
+
+            Spacer(minLength: 8)
+
+            DynamicsStatusReadout(metering: surface.meteringState)
+
+            HStack(spacing: 2) {
+                Button {
+                    surface.performUndo()
+                } label: {
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(history.canUndo ? theme.text : theme.textFaint)
+                        .padding(4)
+                }
+                .buttonStyle(.plain)
+                .disabled(!history.canUndo)
+                .help("Undo")
+
+                Button {
+                    surface.performRedo()
+                } label: {
+                    Image(systemName: "arrow.uturn.forward")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(history.canRedo ? theme.text : theme.textFaint)
+                        .padding(4)
+                }
+                .buttonStyle(.plain)
+                .disabled(!history.canRedo)
+                .help("Redo")
+            }
+
+            ThemePickerMenu()
+
+            Menu {
+                ForEach(PluginZoom.allCases, id: \.self) { zoom in
+                    Button("\(zoom.rawValue)%") { surface.setZoom(zoom) }
+                }
+            } label: {
+                Text("\(surface.zoom.rawValue)%")
+                    .font(theme.monoFont(size: 10, weight: .semibold))
+                    .foregroundColor(theme.textDim)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Zoom")
+            .accessibilityIdentifier("pluginZoomMenu")
+
+            Menu {
+                Toggle("Program Change", isOn: Binding(
+                    get: { surface.respondsToProgramChange },
+                    set: { surface.respondsToProgramChange = $0 }
+                ))
+                PerformanceSettingsToggles(
+                    touch: Binding(
+                        get: { surface.keyboardTouch },
+                        set: { surface.keyboardTouch = $0 }
+                    ),
+                    respondToExpression: Binding(
+                        get: { surface.globalExpressionCC },
+                        set: { surface.globalExpressionCC = $0 }
+                    ),
+                    onChange: {
+                        PerformanceSettings.save(
+                            touch: surface.keyboardTouch,
+                            expression: surface.globalExpressionCC
+                        )
+                    }
+                )
+                if let summary = surface.mpeOverrideSummary {
+                    Divider()
+                    Text(summary)
+                    Button("Reset to My Settings") { surface.resetControllerMPEOverrides() }
+                        .accessibilityIdentifier("pluginResetMPEOverrides")
+                }
+            } label: {
+                Image(systemName: surface.mpeOverrideSummary == nil ? "gearshape" : "gearshape.fill")
+                    .font(.system(size: 12))
+                    .foregroundColor(theme.textDim)
+                    .padding(4)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Settings")
+        }
+        .padding(.horizontal, 10)
+        .background(theme.panel)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(theme.border)
+                .frame(height: 1)
         }
     }
 }

@@ -12,9 +12,29 @@ public final class DSPReverb {
     private static let allpassBase = [556, 441, 341, 225]
     private static let spread = 23
 
+    private final class BufferBox {
+        let ptr: UnsafeMutablePointer<Float>
+        let count: Int
+        init(count: Int) {
+            self.count = count
+            self.ptr = UnsafeMutablePointer<Float>.allocate(capacity: count)
+            self.ptr.initialize(repeating: 0, count: count)
+        }
+        deinit {
+            ptr.deallocate()
+        }
+    }
+
     private var memory: UnsafeMutablePointer<Float>?
     private var memoryCount = 0
+    private var memoryKeepAlive: [BufferBox] = []
     private var allocatedRate: Double = 0
+    private var rateScale: Float = 1.0
+    private var hpfPole: Float = 0.988
+    private var hpfPrevL: Float = 0
+    private var hpfPrevR: Float = 0
+    private var hpfStateL: Float = 0
+    private var hpfStateR: Float = 0
 
     private var combLenL = [Int](repeating: 1, count: 8)
     private var combLenR = [Int](repeating: 1, count: 8)
@@ -39,17 +59,21 @@ public final class DSPReverb {
     private var preMask: Int = 127
     private var preWriteIdx: Int = 0
 
-    // Control-rate quadrature allpass modulation state
+    // Control-rate quadrature allpass modulation state (per-sample linear interpolation)
     private var modPhaseL: Float = 0.0
     private var modPhaseR: Float = Float.pi * 0.5
     private var modSinL: Float = 0.0
     private var modSinR: Float = 1.0
+    private var modSinStepL: Float = 0.0
+    private var modSinStepR: Float = 0.0
     private var modTick: Int = 0
+    private var smoothedPreDelaySamples: Float = -1.0
 
     public var isAllocated: Bool { memory != nil }
 
     deinit {
-        memory?.deallocate()
+        memory = nil
+        memoryKeepAlive.removeAll()
     }
 
     /// Main thread or `allocateRenderResources`. Never call from the render callback.
@@ -57,6 +81,8 @@ public final class DSPReverb {
         let rate = min(192_000, max(8_000, sampleRate))
         if memory != nil && abs(rate - allocatedRate) < 0.5 { return }
         allocatedRate = rate
+        rateScale = Float(rate / 44_100.0)
+        hpfPole = Float(exp(-2.0 * Double.pi * 80.0 / rate))
         var cursor = 0
         for i in 0..<8 {
             combLenL[i] = scaled(Self.combBase[i], rate: rate)
@@ -84,13 +110,14 @@ public final class DSPReverb {
         preOffR = cursor
         cursor += pow2
 
-        let mem = UnsafeMutablePointer<Float>.allocate(capacity: cursor)
-        mem.initialize(repeating: 0, count: cursor)
-        let oldMemory = memory
-        memory = mem
+        let box = BufferBox(count: cursor)
+        memoryKeepAlive.append(box)
+        memory = box.ptr
         memoryCount = cursor
         reset()
-        oldMemory?.deallocate()
+        if memoryKeepAlive.count > 2 {
+            memoryKeepAlive.removeFirst(memoryKeepAlive.count - 2)
+        }
     }
 
     public func reset() {
@@ -157,7 +184,12 @@ public final class DSPReverb {
             modPhaseR = Float.pi * 0.5
             modSinL = 0
             modSinR = 1
+            modSinStepL = 0
+            modSinStepR = 0
             modTick = 0
+            smoothedPreDelaySamples = -1
+            hpfPrevL = 0; hpfPrevR = 0
+            hpfStateL = 0; hpfStateR = 0
         }
     }
 
@@ -171,31 +203,62 @@ public final class DSPReverb {
         modulation: Float = 0
     ) -> (Float, Float) {
         guard let memory else { return (inputL, inputR) }
-        let roomClamped = min(1, max(0, room))
+        let safeInL = inputL.isFinite ? inputL : 0
+        let safeInR = inputR.isFinite ? inputR : 0
+        let roomClamped = room.isFinite ? min(1, max(0, room)) : 0.5
         let feedback = min(0.96, 0.28 + 0.68 * roomClamped)
-        let damp1 = min(0.95, max(0, damp))
+        let dampRaw = damp.isFinite ? min(0.95, max(0, damp)) : 0.4
+        let damp1: Float
+        if abs(allocatedRate - 44_100.0) < 0.5 || dampRaw <= 0 {
+            damp1 = dampRaw
+        } else {
+            damp1 = pow(dampRaw, Float(44_100.0 / allocatedRate))
+        }
         let damp2 = 1 - damp1
-        var inL = inputL * 0.30 + inputR * 0.14
-        var inR = inputR * 0.30 + inputL * 0.14
+
+        // Gentle ~80 Hz input HPF / DC blocker prevents mud & sub-bass buildup in long tails.
+        var hpL = hpfPole * (hpfStateL + safeInL - hpfPrevL)
+        var hpR = hpfPole * (hpfStateR + safeInR - hpfPrevR)
+        if !hpL.isFinite || abs(hpL) < 1e-20 { hpL = 0 }
+        if !hpR.isFinite || abs(hpR) < 1e-20 { hpR = 0 }
+        hpfPrevL = safeInL
+        hpfPrevR = safeInR
+        hpfStateL = hpL
+        hpfStateR = hpR
+
+        var inL = hpL * 0.30 + hpR * 0.14
+        var inR = hpR * 0.30 + hpL * 0.14
         if abs(inL) < 1e-20 { inL = 0 }
         if abs(inR) < 1e-20 { inR = 0 }
 
-        if preDelayMs > 0.05 && preLen >= 8 {
+        // Always keep pre-delay ring fresh so enabling pre-delay never replays stale audio.
+        if preLen >= 8 {
             memory[preOffL + preWriteIdx] = inL
             memory[preOffR + preWriteIdx] = inR
-            let delaySamples = min(Float(preLen - 2), max(0, preDelayMs) * 0.001 * Float(allocatedRate))
-            let iDelay = Int(delaySamples)
-            let frac = delaySamples - Float(iDelay)
-            let i0 = (preWriteIdx &- iDelay) & preMask
-            let i1 = (i0 &- 1) & preMask
-            let l0 = memory[preOffL + i0]
-            let r0 = memory[preOffR + i0]
-            inL = l0 + (memory[preOffL + i1] - l0) * frac
-            inR = r0 + (memory[preOffR + i1] - r0) * frac
+            let safePreMs = preDelayMs.isFinite ? max(0, min(80, preDelayMs)) : 0
+            let targetSamples = min(Float(preLen - 2), safePreMs * 0.001 * Float(allocatedRate))
+            if smoothedPreDelaySamples < 0 {
+                smoothedPreDelaySamples = targetSamples
+            } else {
+                smoothedPreDelaySamples += (targetSamples - smoothedPreDelaySamples) * 0.005
+                if abs(targetSamples - smoothedPreDelaySamples) < 0.01 {
+                    smoothedPreDelaySamples = targetSamples
+                }
+            }
+            if smoothedPreDelaySamples > 0.05 {
+                let iDelay = Int(smoothedPreDelaySamples)
+                let frac = smoothedPreDelaySamples - Float(iDelay)
+                let i0 = (preWriteIdx &- iDelay) & preMask
+                let i1 = (i0 &- 1) & preMask
+                let l0 = memory[preOffL + i0]
+                let r0 = memory[preOffR + i0]
+                inL = l0 + (memory[preOffL + i1] - l0) * frac
+                inR = r0 + (memory[preOffR + i1] - r0) * frac
+            }
             preWriteIdx = (preWriteIdx &+ 1) & preMask
         }
 
-        let mod = min(1, max(0, modulation))
+        let mod = modulation.isFinite ? min(1, max(0, modulation)) : 0
         if mod > 0.0001 {
             if (modTick & 15) == 0 {
                 let inc = Float(16.0 / max(8_000.0, allocatedRate) * 2.0 * Double.pi)
@@ -203,9 +266,13 @@ public final class DSPReverb {
                 modPhaseR += inc * 1.17
                 if modPhaseL >= Float.pi * 2 { modPhaseL -= Float.pi * 2 }
                 if modPhaseR >= Float.pi * 2 { modPhaseR -= Float.pi * 2 }
-                modSinL = sin(modPhaseL)
-                modSinR = sin(modPhaseR)
+                let targetL = sin(modPhaseL)
+                let targetR = sin(modPhaseR)
+                modSinStepL = (targetL - modSinL) * (1.0 / 16.0)
+                modSinStepR = (targetR - modSinR) * (1.0 / 16.0)
             }
+            modSinL += modSinStepL
+            modSinR += modSinStepR
             modTick &+= 1
         }
 
@@ -233,13 +300,14 @@ public final class DSPReverb {
         }
 
         if mod > 0.0001 {
-            let depth = mod * 4.5
+            let depth = mod * 4.5 * rateScale
+            let baseShift = max(1.0, 6.0 * rateScale)
             let modL0 = depth * modSinL
             let modR0 = depth * modSinR
             for i in 0..<4 {
                 let sign: Float = (i & 1) == 0 ? 1.0 : -1.0
-                wetL = allpassModulated(memory, offset: apOffL[i], length: apLenL[i], index: &apIdxL[i], input: wetL, tapShift: 6.0 + sign * modL0)
-                wetR = allpassModulated(memory, offset: apOffR[i], length: apLenR[i], index: &apIdxR[i], input: wetR, tapShift: 6.0 + sign * modR0)
+                wetL = allpassModulated(memory, offset: apOffL[i], length: apLenL[i], index: &apIdxL[i], input: wetL, tapShift: baseShift + sign * modL0)
+                wetR = allpassModulated(memory, offset: apOffR[i], length: apLenR[i], index: &apIdxR[i], input: wetR, tapShift: baseShift + sign * modR0)
             }
         } else {
             for i in 0..<4 {
@@ -247,11 +315,17 @@ public final class DSPReverb {
                 wetR = allpass(memory, offset: apOffR[i], length: apLenR[i], index: &apIdxR[i], input: wetR)
             }
         }
-        return (wetL * 0.18, wetR * 0.18)
+        // Unity-gain Schroeder allpasses remove +17.75 dB metallic ringing peaks; 0.24 keeps lush wet balance.
+        let outL = wetL * 0.24
+        let outR = wetR * 0.24
+        return (outL.isFinite ? outL : 0, outR.isFinite ? outR : 0)
     }
 
     private func scaled(_ base: Int, rate: Double) -> Int {
-        max(8, Int((Double(base) * rate / 44_100.0).rounded()))
+        var n = max(8, Int((Double(base) * rate / 44_100.0).rounded()))
+        // At non-44.1k rates, nudge even lengths to odd so comb/allpass modes stay mutually prime.
+        if abs(rate - 44_100.0) >= 0.5 && (n & 1) == 0 { n += 1 }
+        return n
     }
 
     @inline(__always)
@@ -268,15 +342,16 @@ public final class DSPReverb {
     ) -> Float {
         let at = offset + index
         var output = memory[at]
-        if abs(output) < 1e-20 { output = 0 }
+        if abs(output) < 1e-20 || !output.isFinite { output = 0 }
         filter = output * damp2 + filter * damp1
-        if abs(filter) < 1e-20 { filter = 0 }
+        if abs(filter) < 1e-20 || !filter.isFinite { filter = 0 }
         memory[at] = input + filter * feedback
         index += 1
         if index >= length { index = 0 }
         return output
     }
 
+    /// True unity-gain Schroeder allpass: H(z) = (-g + z^-D) / (1 - g*z^-D), |H(e^jw)| == 1.
     @inline(__always)
     private func allpass(
         _ memory: UnsafeMutablePointer<Float>,
@@ -287,9 +362,10 @@ public final class DSPReverb {
     ) -> Float {
         let at = offset + index
         var buf = memory[at]
-        if abs(buf) < 1e-20 { buf = 0 }
-        let output = -input + buf
-        memory[at] = input + buf * 0.5
+        if abs(buf) < 1e-20 || !buf.isFinite { buf = 0 }
+        let w = input + buf * 0.5
+        let output = buf - 0.5 * w
+        memory[at] = w
         index += 1
         if index >= length { index = 0 }
         return output
@@ -314,9 +390,10 @@ public final class DSPReverb {
         let b0 = memory[offset + i0]
         let b1 = memory[offset + i1]
         var buf = b0 + (b1 - b0) * frac
-        if abs(buf) < 1e-20 { buf = 0 }
-        let output = -input + buf
-        memory[offset + index] = input + buf * 0.5
+        if abs(buf) < 1e-20 || !buf.isFinite { buf = 0 }
+        let w = input + buf * 0.5
+        let output = buf - 0.5 * w
+        memory[offset + index] = w
         index += 1
         if index >= length { index = 0 }
         return output

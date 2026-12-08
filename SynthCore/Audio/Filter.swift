@@ -59,8 +59,9 @@ public class SynthFilter {
             let omega = 2.0 * Float.pi * (fc / rate)
             let sinOmega = sin(omega)
             let cosOmega = cos(omega)
-            let q = max(0.1, resonance * 10.0)
-            let alpha = sinOmega / (2.0 * q)
+            let rr = resonance.isFinite ? max(0.0, min(1.0, resonance)) : 0.0
+            let q = 0.55 + rr * rr * 6.0
+            let alpha = sinOmega / (2.0 * max(0.25, q))
 
             var b0: Float = 0, b1: Float = 0, b2: Float = 0
             var a0: Float = 1, a1: Float = 0, a2: Float = 0
@@ -104,13 +105,15 @@ public class SynthFilter {
             a2Norm = a2 * invA0
         }
 
-        let safeIn = input.isFinite ? input : 0.0
+        let safeIn = input.isFinite ? max(-3.0, min(3.0, input)) : 0.0
         var output = b0Norm * safeIn + b1Norm * x1 + b2Norm * x2 - a1Norm * y1 - a2Norm * y2
-        if !output.isFinite || abs(output) > 12.0 {
+        if !output.isFinite {
             reset()
             return 0.0
         }
         if abs(output) < 1e-15 { output = 0.0 }
+        let rail = BiquadMemory.outputRail
+        output = max(-rail, min(rail, output))
 
         x2 = x1
         x1 = safeIn

@@ -22,11 +22,6 @@ public extension AudioEngine {
         adoptSyncSourceRT()
 
         // --- CLOCK & ARP ---
-        let bpm = cachedBPM
-        let samplesPerBeat = sampleRate * 60.0 / Double(max(20, bpm))
-        let divisionMultiplier = 4.0 / Double(cachedArpRate.denominator)
-        samplesPerTick = samplesPerBeat * divisionMultiplier
-
         // Internal sync always runs this block. External MIDI clock runs it only
         // while a Start/Continue is in effect. A plugin uses the host transport
         // instead, and only while that transport is moving.
@@ -34,36 +29,40 @@ public extension AudioEngine {
             ? hostTransportMoving
             : (cachedSyncSource != .midiClock || midiClockRunning)
         if transportRunning {
-        if cachedArpMode != .off {
-            arp.mode = cachedArpMode
-            arp.octaves = cachedArpOctaves
+            if cachedArpMode != .off {
+                let bpm = cachedBPM
+                let samplesPerBeat = sampleRate * 60.0 / Double(max(20, bpm))
+                let divisionMultiplier = 4.0 / Double(cachedArpRate.denominator)
+                samplesPerTick = samplesPerBeat * divisionMultiplier
+                arp.mode = cachedArpMode
+                arp.octaves = cachedArpOctaves
 
-            if arpGateSamplesLeft > 0 {
-                arpGateSamplesLeft -= 1
-                if arpGateSamplesLeft == 0 {
-                    if let n = arp.currentNote {
-                        releaseHeldNote(n)
-                        arp.currentNote = nil
+                if arpGateSamplesLeft > 0 {
+                    arpGateSamplesLeft -= 1
+                    if arpGateSamplesLeft == 0 {
+                        if let n = arp.currentNote {
+                            releaseHeldNote(n)
+                            arp.currentNote = nil
+                        }
                     }
                 }
+
+                clockPhase += 1.0
+                let stepDuration = currentArpStepDuration()
+                if clockPhase >= stepDuration {
+                    clockPhase -= stepDuration
+                    arpStepIndex &+= 1
+                    handleArpTick(stepDuration: currentArpStepDuration())
+                }
+            } else if let n = arp.currentNote {
+                // Machine gates ignore the pedal; the pedal holds only played keys.
+                releaseHeldNote(n)
+                arp.currentNote = nil
+                arpGateSamplesLeft = 0
+                arpStepIndex = 0
             }
 
-            clockPhase += 1.0
-            let stepDuration = currentArpStepDuration()
-            if clockPhase >= stepDuration {
-                clockPhase -= stepDuration
-                arpStepIndex &+= 1
-                handleArpTick(stepDuration: currentArpStepDuration())
-            }
-        } else if let n = arp.currentNote {
-            // Machine gates ignore the pedal; the pedal holds only played keys.
-            releaseHeldNote(n)
-            arp.currentNote = nil
-            arpGateSamplesLeft = 0
-            arpStepIndex = 0
-        }
-
-        advanceSequencerOneSample()
+            advanceSequencerOneSample()
         }
 
         let envIn = max(abs(lastRenderedSampleL), abs(lastRenderedSampleR))
@@ -71,6 +70,7 @@ public extension AudioEngine {
             envelopeFollowerRT += envFollowerAttCoeff * (envIn - envelopeFollowerRT)
         } else {
             envelopeFollowerRT += envFollowerRelCoeff * (envIn - envelopeFollowerRT)
+            if envelopeFollowerRT < 1e-30 { envelopeFollowerRT = 0 }
         }
         envelopeFollowerValue = AudioMath.clamp(envelopeFollowerRT, min: 0.0, max: 1.0)
 
@@ -109,6 +109,9 @@ public extension AudioEngine {
         let matrixWantsLFO = modMeta.wantsLFO1
         let matrixWantsLFO2 = modMeta.wantsLFO2
         var globalEnv: Float = 0
+        var globalEnv2: Float = 0
+        var globalModEnv: Float = 0
+        var globalRandom: Float = 0
         var globalVel: Float = 0
         var globalRelease: Float = 0.5
         var globalKeyTrack: Float = 0
@@ -123,41 +126,18 @@ public extension AudioEngine {
         var delayMixMod: Float = 0
         var reverbMixMod: Float = 0
         if (modMeta.lfoSelfSlotMask | modMeta.globalSlotMask) != 0 {
-            switch cachedGlobalVoiceSourcePolicy {
-            case .loudest:
-                var loudest: Float = -1
-                for i in 0..<AudioEngine.maxVoices where voices[i].isActive {
-                    let env = voices[i].envelopeValue
-                    if env >= loudest {
-                        loudest = env
-                        globalEnv = env
-                        globalVel = voices[i].velocity
-                        globalRelease = voices[i].releaseVelocity
-                        globalKeyTrack = Float(voices[i].midiNote - 60) / 12.0
-                        globalMpeBend = voices[i].smoothedMpePitchBend
-                        globalMpePres = voices[i].smoothedMpePressure
-                        globalMpeTimb = voices[i].smoothedMpeTimbre
-                        globalPoly = voices[i].polyAftertouch
-                    }
-                }
-            case .lastPlayed:
-                let slot = lastTriggeredSlot
-                if slot >= 0, slot < AudioEngine.maxVoices, voices[slot].isActive {
-                    globalEnv = voices[slot].envelopeValue
-                    globalVel = voices[slot].velocity
-                    globalRelease = voices[slot].releaseVelocity
-                    globalKeyTrack = Float(voices[slot].midiNote - 60) / 12.0
-                    globalMpeBend = voices[slot].smoothedMpePitchBend
-                    globalMpePres = voices[slot].smoothedMpePressure
-                    globalMpeTimb = voices[slot].smoothedMpeTimbre
-                    globalPoly = voices[slot].polyAftertouch
-                } else {
+            if modMeta.globalWantsVoiceSource && activeVoiceCountRT > 0 {
+                switch cachedGlobalVoiceSourcePolicy {
+                case .loudest:
                     var loudest: Float = -1
                     for i in 0..<AudioEngine.maxVoices where voices[i].isActive {
                         let env = voices[i].envelopeValue
                         if env >= loudest {
                             loudest = env
                             globalEnv = env
+                            globalEnv2 = voices[i].filterEnvelopeValue
+                            globalModEnv = voices[i].modEnvelopeValue
+                            globalRandom = voices[i].randomValue
                             globalVel = voices[i].velocity
                             globalRelease = voices[i].releaseVelocity
                             globalKeyTrack = Float(voices[i].midiNote - 60) / 12.0
@@ -167,27 +147,64 @@ public extension AudioEngine {
                             globalPoly = voices[i].polyAftertouch
                         }
                     }
-                }
-            case .highest:
-                var bestNote = Int.min
-                var found = false
-                for i in 0..<AudioEngine.maxVoices where voices[i].isActive {
-                    let note = voices[i].midiNote
-                    if !found || note >= bestNote {
-                        found = true
-                        bestNote = note
-                        globalEnv = voices[i].envelopeValue
-                        globalVel = voices[i].velocity
-                        globalRelease = voices[i].releaseVelocity
-                        globalKeyTrack = Float(note - 60) / 12.0
-                        globalMpeBend = voices[i].smoothedMpePitchBend
-                        globalMpePres = voices[i].smoothedMpePressure
-                        globalMpeTimb = voices[i].smoothedMpeTimbre
-                        globalPoly = voices[i].polyAftertouch
+                case .lastPlayed:
+                    let slot = lastTriggeredSlot
+                    if slot >= 0, slot < AudioEngine.maxVoices, voices[slot].isActive {
+                        globalEnv = voices[slot].envelopeValue
+                        globalEnv2 = voices[slot].filterEnvelopeValue
+                        globalModEnv = voices[slot].modEnvelopeValue
+                        globalRandom = voices[slot].randomValue
+                        globalVel = voices[slot].velocity
+                        globalRelease = voices[slot].releaseVelocity
+                        globalKeyTrack = Float(voices[slot].midiNote - 60) / 12.0
+                        globalMpeBend = voices[slot].smoothedMpePitchBend
+                        globalMpePres = voices[slot].smoothedMpePressure
+                        globalMpeTimb = voices[slot].smoothedMpeTimbre
+                        globalPoly = voices[slot].polyAftertouch
+                    } else {
+                        var loudest: Float = -1
+                        for i in 0..<AudioEngine.maxVoices where voices[i].isActive {
+                            let env = voices[i].envelopeValue
+                            if env >= loudest {
+                                loudest = env
+                                globalEnv = env
+                                globalEnv2 = voices[i].filterEnvelopeValue
+                                globalModEnv = voices[i].modEnvelopeValue
+                                globalRandom = voices[i].randomValue
+                                globalVel = voices[i].velocity
+                                globalRelease = voices[i].releaseVelocity
+                                globalKeyTrack = Float(voices[i].midiNote - 60) / 12.0
+                                globalMpeBend = voices[i].smoothedMpePitchBend
+                                globalMpePres = voices[i].smoothedMpePressure
+                                globalMpeTimb = voices[i].smoothedMpeTimbre
+                                globalPoly = voices[i].polyAftertouch
+                            }
+                        }
+                    }
+                case .highest:
+                    var bestNote = Int.min
+                    var found = false
+                    for i in 0..<AudioEngine.maxVoices where voices[i].isActive {
+                        let note = voices[i].midiNote
+                        if !found || note >= bestNote {
+                            found = true
+                            bestNote = note
+                            globalEnv = voices[i].envelopeValue
+                            globalEnv2 = voices[i].filterEnvelopeValue
+                            globalModEnv = voices[i].modEnvelopeValue
+                            globalRandom = voices[i].randomValue
+                            globalVel = voices[i].velocity
+                            globalRelease = voices[i].releaseVelocity
+                            globalKeyTrack = Float(note - 60) / 12.0
+                            globalMpeBend = voices[i].smoothedMpePitchBend
+                            globalMpePres = voices[i].smoothedMpePressure
+                            globalMpeTimb = voices[i].smoothedMpeTimbre
+                            globalPoly = voices[i].polyAftertouch
+                        }
                     }
                 }
+                globalAftertouch = max(currentAftertouch, shapeAftertouch(globalPoly))
             }
-            globalAftertouch = max(currentAftertouch, shapeAftertouch(globalPoly))
             var lfoMask = modMeta.lfoSelfSlotMask
             while lfoMask != 0 {
                 let m = lfoMask.trailingZeroBitCount
@@ -202,7 +219,12 @@ public extension AudioEngine {
                     velocity: globalVel,
                     modWheel: modWheel,
                     keyTrack: globalKeyTrack,
+                    env2: globalEnv2,
                     aftertouch: globalAftertouch,
+                    modEnv: globalModEnv,
+                    pitchBend: pitchBendSmoothed,
+                    random: globalRandom,
+                    sampleAndHold: lfo.lastRandomValue,
                     smoothRandom: smoothRandomValue,
                     mseg: msegValue,
                     mseg2: mseg2Value,
@@ -222,15 +244,28 @@ public extension AudioEngine {
             lfo.depth = max(0, min(1, lfo.depth + depthMod))
         }
         // Raw bipolar LFO; the direct target gets raw × Depth (same product as before).
+        let lfoWantsStereo = lfoEnabled && (lfoTarget == .amplitude || lfoTarget == .pan) && lfo.stereoPhaseOffsetDegrees != 0
         let lfoRawL: Float
         let lfoRawR: Float
         if lfoEnabled || matrixWantsLFO {
             if rateMod != 0 {
                 let scaled = lfo.rate * pow(2, 2 * rateMod)
                 let clamped = max(0.01, min(40, scaled))
-                (lfoRawL, lfoRawR) = lfo.nextStereoRawValue(sampleRate: sampleRate, rateOverride: clamped)
+                if lfoWantsStereo {
+                    (lfoRawL, lfoRawR) = lfo.nextStereoRawValue(sampleRate: sampleRate, rateOverride: clamped)
+                } else {
+                    let v = lfo.nextRawValue(sampleRate: sampleRate, rateOverride: clamped)
+                    lfoRawL = v
+                    lfoRawR = v
+                }
             } else {
-                (lfoRawL, lfoRawR) = lfo.nextStereoRawValue(sampleRate: sampleRate)
+                if lfoWantsStereo {
+                    (lfoRawL, lfoRawR) = lfo.nextStereoRawValue(sampleRate: sampleRate)
+                } else {
+                    let v = lfo.nextRawValue(sampleRate: sampleRate)
+                    lfoRawL = v
+                    lfoRawR = v
+                }
             }
         } else {
             lfoRawL = 0
@@ -248,10 +283,17 @@ public extension AudioEngine {
         lfo2.depth = cachedLfo2Depth
         let lfo2Enabled = lfo2.enabled
         let lfo2Target = lfo2.target
+        let lfo2WantsStereo = lfo2Enabled && (lfo2Target == .amplitude || lfo2Target == .pan) && lfo2.stereoPhaseOffsetDegrees != 0
         let lfo2RawL: Float
         let lfo2RawR: Float
         if lfo2Enabled || matrixWantsLFO2 {
-            (lfo2RawL, lfo2RawR) = lfo2.nextStereoRawValue(sampleRate: sampleRate)
+            if lfo2WantsStereo {
+                (lfo2RawL, lfo2RawR) = lfo2.nextStereoRawValue(sampleRate: sampleRate)
+            } else {
+                let v = lfo2.nextRawValue(sampleRate: sampleRate)
+                lfo2RawL = v
+                lfo2RawR = v
+            }
         } else {
             lfo2RawL = 0
             lfo2RawR = 0
@@ -290,7 +332,7 @@ public extension AudioEngine {
                 let entry = modSlots[m]
                 switch entry.destination {
                 case .cutoff:
-                    if cachedPerVoiceCutoffSources && Self.isPerVoiceCutoffSource(entry.source) {
+                    if cachedPerVoiceCutoffSources && Self.isPerVoiceCutoffSlot(entry) {
                         continue
                     }
                 case .wtMorph1, .wtMorph2:
@@ -309,7 +351,12 @@ public extension AudioEngine {
                     velocity: globalVel,
                     modWheel: modWheel,
                     keyTrack: globalKeyTrack,
+                    env2: globalEnv2,
                     aftertouch: globalAftertouch,
+                    modEnv: globalModEnv,
+                    pitchBend: pitchBendSmoothed,
+                    random: globalRandom,
+                    sampleAndHold: lfo.lastRandomValue,
                     smoothRandom: smoothRandomValue,
                     mseg: msegValue,
                     mseg2: mseg2Value,
@@ -330,6 +377,7 @@ public extension AudioEngine {
                 default: break
                 }
             }
+            liveModGlobalActive = true
             liveModulation.store(cutoffMod, for: .cutoff)
             liveModulation.store(resonanceMod, for: .resonance)
             liveModulation.store(wtMorphMod1, for: .wtMorph1)
@@ -338,7 +386,16 @@ public extension AudioEngine {
             liveModulation.store(delayMixMod, for: .delayMix)
             liveModulation.store(reverbMixMod, for: .reverbMix)
             liveModulation.store(vowelMod, for: .vowel)
-        } else {
+            if modMeta.lfoSelfSlotMask != 0 {
+                liveModulation.store(rateMod, for: .lfoRate)
+                liveModulation.store(depthMod, for: .lfoDepth)
+            }
+        } else if modMeta.lfoSelfSlotMask != 0 {
+            liveModGlobalActive = true
+            liveModulation.store(rateMod, for: .lfoRate)
+            liveModulation.store(depthMod, for: .lfoDepth)
+        } else if liveModGlobalActive {
+            liveModGlobalActive = false
             liveModulation.store(0, for: .cutoff)
             liveModulation.store(0, for: .resonance)
             liveModulation.store(0, for: .wtMorph1)
@@ -347,10 +404,8 @@ public extension AudioEngine {
             liveModulation.store(0, for: .delayMix)
             liveModulation.store(0, for: .reverbMix)
             liveModulation.store(0, for: .vowel)
-            if modMeta.lfoSelfSlotMask == 0 {
-                liveModulation.store(0, for: .lfoRate)
-                liveModulation.store(0, for: .lfoDepth)
-            }
+            liveModulation.store(0, for: .lfoRate)
+            liveModulation.store(0, for: .lfoDepth)
         }
         if oscillator1.waveform == .wavetable {
             wavetableEngine1.targetFramePosition = max(0, min(1, oscillator1.wavetableMorph + wtMorphMod1))
@@ -442,16 +497,55 @@ public extension AudioEngine {
         rtOsc2FreqMul.update(octave: osc2.octave, detune: osc2.detune)
         let osc1OctMul = rtOsc1FreqMul.octMul, osc1DetMul = rtOsc1FreqMul.detMul
         let osc2OctMul = rtOsc2FreqMul.octMul, osc2DetMul = rtOsc2FreqMul.detMul
-        for i in 0..<AudioEngine.maxVoices {
-            guard voices[i].isActive else { continue }
-            var v = voices[i]
+        let lfoPitchMul: Double = {
+            guard lfoEnabled && lfoTarget == .pitch else { return 1.0 }
+            let mod = Double(max(-1, min(1, lfoValue)))
+            return mod != 0 ? pow(2.0, mod) : 1.0
+        }()
+        let lfo2PitchMul: Double = {
+            guard lfo2Enabled && lfo2Target == .pitch else { return 1.0 }
+            let mod = Double(max(-1, min(1, lfo2Value)))
+            return mod != 0 ? pow(2.0, mod) : 1.0
+        }()
+        if voiceFilterType == .formant {
+            // Filter 1 Formant keeps its authored vocal Q (default resonance = 0.5); only vowel modulates.
+            formantTemplate.vowel = vowelNow
+        }
+        if cachedFilter2Routing != .off && cachedFilter2Type == .formant {
+            formantTemplate2.resonance = cachedFilter2Resonance
+            formantTemplate2.vowel = vowelNow
+        }
+        let mpeSmoothCoeff: Float = cachedMpeEnabled
+            ? (sampleRate == 44_100 ? 0.05 : Float(1.0 - pow(0.95, 44_100.0 / max(8_000.0, sampleRate))))
+            : 0
+        let unisonSmoothCoeff: Float = Float(1.0 - exp(-1.0 / max(1.0, 0.008 * sampleRate)))
+        let driftPhaseInc: Float = sampleRate == 44_100
+            ? 0.00045
+            : Float(0.00045 * (44_100.0 / max(8_000.0, sampleRate)))
+        var lastPanVal: Float = .nan
+        var lastPanCos: Float = 0
+        var lastPanSin: Float = 0
+
+        if activeVoiceCountRT > 0 {
+            voices.withUnsafeMutableBufferPointer { voicesBuf in
+                for i in 0..<AudioEngine.maxVoices {
+                    guard voicesBuf[i].isActive else { continue }
+                    ({ (v: inout ActiveNote) in
 
             if glides {
                 let effectiveGlideRate: Double
                 if cachedGlideMode == .rate {
-                    let semitones = Double(max(0.01, v.glideIntervalSemitones))
-                    let voicePortTime = Double(cachedPortamento) * (semitones / 12.0)
-                    effectiveGlideRate = 1.0 - exp(-5.0 / (max(0.0001, voicePortTime) * sampleRate))
+                    if v.rateGlidePortamento != cachedPortamento
+                        || v.rateGlideSampleRate != sampleRate
+                        || v.rateGlideInterval != v.glideIntervalSemitones {
+                        let semitones = Double(max(0.01, v.glideIntervalSemitones))
+                        let voicePortTime = Double(cachedPortamento) * (semitones / 12.0)
+                        v.rateGlideCoeff = 1.0 - exp(-5.0 / (max(0.0001, voicePortTime) * sampleRate))
+                        v.rateGlidePortamento = cachedPortamento
+                        v.rateGlideSampleRate = sampleRate
+                        v.rateGlideInterval = v.glideIntervalSemitones
+                    }
+                    effectiveGlideRate = v.rateGlideCoeff
                 } else {
                     effectiveGlideRate = glideRate
                 }
@@ -496,7 +590,8 @@ public extension AudioEngine {
                 releaseOverride: releaseOverride,
                 attackScale: v.attackScale * v.ampAttackMul,
                 decayScale: v.decayScale * v.ampDecayMul,
-                releaseScale: v.releaseScale * v.ampReleaseMul
+                releaseScale: v.releaseScale * v.ampReleaseMul,
+                cache: &voiceAmpEnvCache[i]
             )
             v.envelopeValue = envelopeValue
 
@@ -512,7 +607,8 @@ public extension AudioEngine {
                     releaseOverride: releaseOverride,
                     attackScale: v.attackScale * v.filterAttackMul,
                     decayScale: v.decayScale * v.filterDecayMul,
-                    releaseScale: v.releaseScale * v.filterReleaseMul
+                    releaseScale: v.releaseScale * v.filterReleaseMul,
+                    cache: &voiceFilterEnvCache[i]
                 )
                 v.filterEnvelopeValue = filterEnvVal
             } else {
@@ -532,7 +628,8 @@ public extension AudioEngine {
                     releaseOverride: releaseOverride,
                     attackScale: v.attackScale,
                     decayScale: v.decayScale,
-                    releaseScale: v.releaseScale
+                    releaseScale: v.releaseScale,
+                    cache: &voiceModEnvCache[i]
                 )
                 v.modEnvelopeValue = modEnvVal
             } else {
@@ -559,9 +656,17 @@ public extension AudioEngine {
             var wtMorphMod1Voice: Float = 0
             var wtMorphMod2Voice: Float = 0
 
-            v.smoothedMpePitchBend += (v.mpePitchBend - v.smoothedMpePitchBend) * 0.05
-            v.smoothedMpePressure += (v.mpePressure - v.smoothedMpePressure) * 0.05
-            v.smoothedMpeTimbre += (v.mpeTimbre - v.smoothedMpeTimbre) * 0.05
+            var smoothedMpeMul: Double = 1.0
+            if cachedMpeEnabled {
+                v.smoothedMpePitchBend += (v.mpePitchBend - v.smoothedMpePitchBend) * mpeSmoothCoeff
+                v.smoothedMpePressure += (v.mpePressure - v.smoothedMpePressure) * mpeSmoothCoeff
+                v.smoothedMpeTimbre += (v.mpeTimbre - v.smoothedMpeTimbre) * mpeSmoothCoeff
+                if abs(v.smoothedMpePitchBend) < 1e-6 && v.mpePitchBend == 0 {
+                    v.smoothedMpePitchBend = 0
+                } else {
+                    smoothedMpeMul = exp2(Double(v.smoothedMpePitchBend) * Double(cachedMpePitchBendRange) / 12.0)
+                }
+            }
 
             let keyTrackVal = Float(v.midiNote - 60) / 12.0
             if modMeta.voiceSlotMask != 0 {
@@ -571,7 +676,7 @@ public extension AudioEngine {
                     voiceMask &= voiceMask &- 1
                     let entry = modSlots[m]
                     if entry.destination == .cutoff {
-                        guard cachedPerVoiceCutoffSources && Self.isPerVoiceCutoffSource(entry.source) else {
+                        guard cachedPerVoiceCutoffSources && Self.isPerVoiceCutoffSlot(entry) else {
                             continue
                         }
                     } else if entry.destination == .wtMorph1 || entry.destination == .wtMorph2 {
@@ -634,21 +739,13 @@ public extension AudioEngine {
                 osc2Freq *= pow(2.0, Double(max(-2, min(2, pitchMod2))))
             }
 
-            if lfoEnabled && lfoTarget == .pitch {
-                let mod = Double(max(-1, min(1, lfoValue)))
-                if mod != 0 {
-                    let mul = pow(2.0, mod)
-                    osc1Freq *= mul
-                    osc2Freq *= mul
-                }
+            if lfoPitchMul != 1.0 {
+                osc1Freq *= lfoPitchMul
+                osc2Freq *= lfoPitchMul
             }
-            if lfo2Enabled && lfo2Target == .pitch {
-                let mod = Double(max(-1, min(1, lfo2Value)))
-                if mod != 0 {
-                    let mul = pow(2.0, mod)
-                    osc1Freq *= mul
-                    osc2Freq *= mul
-                }
+            if lfo2PitchMul != 1.0 {
+                osc1Freq *= lfo2PitchMul
+                osc2Freq *= lfo2PitchMul
             }
 
             if pitchBendMultiplier != 1 {
@@ -656,14 +753,14 @@ public extension AudioEngine {
                 osc2Freq *= pitchBendMultiplier
             }
 
-            if cachedMpeEnabled && v.mpePitchBendMultiplier != 1.0 {
-                osc1Freq *= v.mpePitchBendMultiplier
-                osc2Freq *= v.mpePitchBendMultiplier
+            if cachedMpeEnabled && smoothedMpeMul != 1.0 {
+                osc1Freq *= smoothedMpeMul
+                osc2Freq *= smoothedMpeMul
             }
 
             if cachedAnalogDrift > 0 {
                 if v.filterControlTick & 7 == 0 {
-                    v.driftPhase += 0.00045
+                    v.driftPhase += driftPhaseInc
                     if v.driftPhase >= Float.pi * 2 { v.driftPhase -= Float.pi * 2 }
                     let driftCents = sin(v.driftPhase) * cachedAnalogDrift * 5.0
                     v.driftState = driftCents
@@ -728,8 +825,8 @@ public extension AudioEngine {
                     var osc2Phase = v.phase2
                     if voiceFM > 0 {
                         osc2Phase += Double(s1 * voiceFM * Float.pi)
-                        osc2Phase = osc2Phase.truncatingRemainder(dividingBy: AudioMath.twoPi)
-                        if osc2Phase < 0 { osc2Phase += AudioMath.twoPi }
+                        while osc2Phase >= AudioMath.twoPi { osc2Phase -= AudioMath.twoPi }
+                        while osc2Phase < 0 { osc2Phase += AudioMath.twoPi }
                     }
                     if cachedOsc2Enabled || voiceFM > 0 || cachedRingModAmount > 0 {
                         s2 = osc2.generateSample(
@@ -760,8 +857,8 @@ public extension AudioEngine {
                     }
                     if voiceFM > 0 {
                         osc1Phase += Double(s2 * voiceFM * Float.pi)
-                        osc1Phase = osc1Phase.truncatingRemainder(dividingBy: AudioMath.twoPi)
-                        if osc1Phase < 0 { osc1Phase += AudioMath.twoPi }
+                        while osc1Phase >= AudioMath.twoPi { osc1Phase -= AudioMath.twoPi }
+                        while osc1Phase < 0 { osc1Phase += AudioMath.twoPi }
                     }
                     s1 = osc1.generateSample(
                         phase: osc1Phase,
@@ -802,8 +899,8 @@ public extension AudioEngine {
                 }
                 if fmAmount > 0 {
                     osc1Phase += Double(s2 * fmAmount * Float.pi)
-                    osc1Phase = osc1Phase.truncatingRemainder(dividingBy: AudioMath.twoPi)
-                    if osc1Phase < 0 { osc1Phase += AudioMath.twoPi }
+                    while osc1Phase >= AudioMath.twoPi { osc1Phase -= AudioMath.twoPi }
+                    while osc1Phase < 0 { osc1Phase += AudioMath.twoPi }
                 }
                 s1 = osc1.generateSample(
                     phase: osc1Phase,
@@ -829,8 +926,8 @@ public extension AudioEngine {
                 }
                 if voiceFM > 0 {
                     osc1Phase += Double(s2 * voiceFM * Float.pi)
-                    osc1Phase = osc1Phase.truncatingRemainder(dividingBy: AudioMath.twoPi)
-                    if osc1Phase < 0 { osc1Phase += AudioMath.twoPi }
+                    while osc1Phase >= AudioMath.twoPi { osc1Phase -= AudioMath.twoPi }
+                    while osc1Phase < 0 { osc1Phase += AudioMath.twoPi }
                 }
                 s1 = osc1.generateSample(
                     phase: osc1Phase,
@@ -900,7 +997,7 @@ public extension AudioEngine {
             if osc1Reset { v.phase -= AudioMath.twoPi }
             if v.phase < 0 { v.phase += AudioMath.twoPi }
 
-            if oscSync && osc1Reset {
+            if oscSync && osc1Reset && !cachedFMRatio && fmAmount == 0 && fmMod == 0 {
                 let frac = phaseInc1 > 0 ? v.phase / phaseInc1 : 0
                 v.phase2 = frac * phaseInc2
             } else {
@@ -919,6 +1016,12 @@ public extension AudioEngine {
                 v.velGain += velGainGlideCoeff * (v.velGainTarget - v.velGain)
                 if abs(v.velGain - v.velGainTarget) < 1e-5 {
                     v.velGain = v.velGainTarget
+                }
+            }
+            if v.unisonScale != v.unisonScaleTarget {
+                v.unisonScale += (v.unisonScaleTarget - v.unisonScale) * unisonSmoothCoeff
+                if abs(v.unisonScale - v.unisonScaleTarget) < 1e-5 {
+                    v.unisonScale = v.unisonScaleTarget
                 }
             }
             var amplitude = sample * envelopeValue * v.velGain
@@ -980,7 +1083,7 @@ public extension AudioEngine {
             }
             if voiceFilterType == .formant {
                 let formant = voiceFormantPtr[i].takeUnretainedValue()
-                formant.vowel = vowelNow
+                formant.adoptSharedCoeffs(from: formantTemplate)
                 let formed = formant.process(max(-6, min(6, amplitude)))
                 amplitude = formed.isFinite ? formed : 0
             } else if voiceFilterType == .comb {
@@ -1057,11 +1160,12 @@ public extension AudioEngine {
                     }
                 }
                 if amplitude.isFinite {
-                    v.filterFeedbackState = amplitude
+                    v.filterFeedbackState = abs(amplitude) < 1e-30 ? 0 : amplitude
                 } else {
                     v.filterFeedbackState = 0
                     amplitude = dry
                     v.filter.reset()
+                    v.ladder.reset()
                 }
             } else if voiceFilterType == .ladder {
                 let c = voiceFilterLive ? voiceF1Cutoff : cutoff
@@ -1083,7 +1187,7 @@ public extension AudioEngine {
             if cachedFilter2Routing != .off {
                 let dual = voiceDualPtr[i].takeUnretainedValue()
                 dual.routing = cachedFilter2Routing
-                dual.type2 = cachedFilter2Type
+                let f2Cutoff: Float
                 if voiceFilterLive && voiceFilterBaseCutoff > 20 {
                     let f1Cutoff: Float
                     if hasVoiceF1Cutoff {
@@ -1106,15 +1210,19 @@ public extension AudioEngine {
                         )
                     }
                     let scaled = cachedFilter2Cutoff * (f1Cutoff / max(20, voiceFilterBaseCutoff))
-                    dual.cutoff2 = scaled.isFinite ? max(20, min(voiceFilterMaxCutoff, scaled)) : cachedFilter2Cutoff
+                    f2Cutoff = scaled.isFinite ? max(20, min(voiceFilterMaxCutoff, scaled)) : cachedFilter2Cutoff
                 } else {
-                    dual.cutoff2 = cachedFilter2Cutoff
+                    f2Cutoff = cachedFilter2Cutoff
                 }
-                dual.resonance2 = cachedFilter2Resonance
-                dual.resonanceCompensation2 = cachedFilterResonanceComp
+                dual.setFilter2MonoParams(
+                    type: cachedFilter2Type,
+                    cutoff: f2Cutoff,
+                    resonance: cachedFilter2Resonance,
+                    resonanceCompensation: cachedFilterResonanceComp
+                )
                 dual.balance = cachedFilter2Balance
                 if cachedFilter2Type == .formant {
-                    dual.vowel = vowelNow
+                    dual.formant.adoptSharedCoeffs(from: formantTemplate2)
                 }
                 amplitude = dual.processFilter2(dry: preFilterAmplitude, filtered: amplitude)
                 if !amplitude.isFinite { amplitude = 0 }
@@ -1153,20 +1261,27 @@ public extension AudioEngine {
             let lfoPanStereo = (lfoEnabled && lfoTarget == .pan && lfo.stereoPhaseOffsetDegrees != 0)
                 || (lfo2Enabled && lfo2Target == .pan && lfo2.stereoPhaseOffsetDegrees != 0)
             if lfoPanStereo {
-                var pL = pan
-                var pR = pan
-                if lfoEnabled && lfoTarget == .pan {
-                    pL += lfoValueL
-                    pR += lfoValueR
+                // Counter-pan alternating unison partials with constant power; for a single
+                // voice, use differential L/R LFO so 180° phase sweeps full stereo instead of
+                // collapsing cos(aL) == sin(π/2 - aL) to mono.
+                var p = pan
+                if v.partialCount > 1 {
+                    let isEven = (v.partial & 1) == 0
+                    if lfoEnabled && lfoTarget == .pan { p += isEven ? lfoValueL : lfoValueR }
+                    if lfo2Enabled && lfo2Target == .pan { p += isEven ? lfo2ValueL : lfo2ValueR }
+                } else {
+                    if lfoEnabled && lfoTarget == .pan { p += (lfoValueL - lfoValueR) * 0.5 }
+                    if lfo2Enabled && lfo2Target == .pan { p += (lfo2ValueL - lfo2ValueR) * 0.5 }
                 }
-                if lfo2Enabled && lfo2Target == .pan {
-                    pL += lfo2ValueL
-                    pR += lfo2ValueR
+                p = max(-1, min(1, p))
+                if p != lastPanVal {
+                    let angle = (p + 1.0) * Float.pi / 4.0
+                    lastPanVal = p
+                    lastPanCos = cos(angle)
+                    lastPanSin = sin(angle)
                 }
-                let angleL = (max(-1, min(1, pL)) + 1.0) * Float.pi / 4.0
-                let angleR = (max(-1, min(1, pR)) + 1.0) * Float.pi / 4.0
-                contribL = ampL * cos(angleL)
-                contribR = ampR * sin(angleR)
+                contribL = ampL * lastPanCos
+                contribR = ampR * lastPanSin
             } else {
                 let lfoPanMono = (lfoEnabled && lfoTarget == .pan) || (lfo2Enabled && lfo2Target == .pan)
                 if panMod == 0 && ccPanRT == 0 && !lfoPanMono {
@@ -1177,9 +1292,14 @@ public extension AudioEngine {
                     if lfoEnabled && lfoTarget == .pan { p += lfoValue }
                     if lfo2Enabled && lfo2Target == .pan { p += lfo2Value }
                     p = max(-1, min(1, p))
-                    let angle = (p + 1.0) * Float.pi / 4.0
-                    contribL = ampL * cos(angle)
-                    contribR = ampR * sin(angle)
+                    if p != lastPanVal {
+                        let angle = (p + 1.0) * Float.pi / 4.0
+                        lastPanVal = p
+                        lastPanCos = cos(angle)
+                        lastPanSin = sin(angle)
+                    }
+                    contribL = ampL * lastPanCos
+                    contribR = ampR * lastPanSin
                 }
             }
             mixedSampleL += contribL
@@ -1212,10 +1332,13 @@ public extension AudioEngine {
                 hlWtMorph1 = wtMorphMod1Voice
                 hlWtMorph2 = wtMorphMod2Voice
             }
-            voices[i] = v
+                    })(&voicesBuf[i])
+                }
+            }
         }
 
-        if sawActiveVoice {
+        if sawActiveVoice && modMeta.voiceSlotMask != 0 {
+            liveModVoiceActive = true
             liveModulation.store(hlPitch1, for: .pitch1)
             liveModulation.store(hlPitch2, for: .pitch2)
             liveModulation.store(hlAmp, for: .amp)
@@ -1236,7 +1359,8 @@ public extension AudioEngine {
                 liveModulation.store(wtMorphMod1 + hlWtMorph1, for: .wtMorph1)
                 liveModulation.store(wtMorphMod2 + hlWtMorph2, for: .wtMorph2)
             }
-        } else {
+        } else if liveModVoiceActive {
+            liveModVoiceActive = false
             liveModulation.store(0, for: .pitch1)
             liveModulation.store(0, for: .pitch2)
             liveModulation.store(0, for: .amp)
@@ -1347,6 +1471,8 @@ public extension AudioEngine {
             case .delay:
                 if cachedDelayPingPong {
                     (outL, outR) = pingPongDelay.process(inputL: outL, inputR: outR, mix: delayMixNow)
+                } else if pingPongDelay.isClearing {
+                    pingPongDelay.clearIncremental(count: (pingPongDelay.totalCount / 64) + 1)
                 }
             case .reverb:
                 if cachedDSPReverb {
@@ -1359,8 +1485,13 @@ public extension AudioEngine {
                         modulation: cachedReverbModulation
                     )
                     let mix = reverbMixNow
-                    outL = outL * (1 - mix) + wet.0 * mix
-                    outR = outR * (1 - mix) + wet.1 * mix
+                    if mix > 0 {
+                        let angle = mix * (Float.pi * 0.5)
+                        let dryGain = cos(angle)
+                        let wetGain = sin(angle)
+                        outL = outL * dryGain + wet.0 * wetGain
+                        outR = outR * dryGain + wet.1 * wetGain
+                    }
                 }
                 if cachedReverbShimmer > 0 {
                     let (shimL, shimR) = shimmer.process(inputL: outL, inputR: outR)
@@ -1393,9 +1524,13 @@ public extension AudioEngine {
         let sendSourceL = cachedSendPostInsert ? outL : preInsertL
         let sendSourceR = cachedSendPostInsert ? outR : preInsertR
 
+        let sendAttackCoeff: Float = sampleRate == 44_100
+            ? 0.05
+            : Float(1.0 - pow(0.95, 44_100.0 / max(8_000.0, sampleRate)))
+
         if cachedSendA > 0 {
             if sendReverb.isClearing { sendReverb.cancelIncrementalClear() }
-            sendFadeA += (cachedSendA - sendFadeA) * 0.05
+            sendFadeA += (cachedSendA - sendFadeA) * sendAttackCoeff
             lastSendA = cachedSendA
             let wet = sendReverb.process(
                 inputL: sendSourceL,
@@ -1432,7 +1567,7 @@ public extension AudioEngine {
 
         if cachedSendB > 0 {
             if sendDelay.isClearing { sendDelay.cancelIncrementalClear() }
-            sendFadeB += (cachedSendB - sendFadeB) * 0.05
+            sendFadeB += (cachedSendB - sendFadeB) * sendAttackCoeff
             lastSendB = cachedSendB
             sendDelay.delayTime = cachedSendDelayTime
             sendDelay.feedback = cachedSendDelayFeedback
@@ -1498,13 +1633,6 @@ public extension AudioEngine {
             )
             outL = shifted.left
             outR = shifted.right
-        }
-
-        if lfoEnabled && lfoTarget == .pan {
-            let panVal = max(-1, min(1, lfoValue))
-            let a = (panVal + 1) * Float.pi / 4
-            outL *= cos(a)
-            outR *= sin(a)
         }
 
         if cachedStereoEnabled {
@@ -1587,6 +1715,11 @@ public extension AudioEngine {
              .pitchBend, .sampleAndHold, .smoothRandom, .mseg, .mseg2, .envelopeFollower:
             return false
         }
+    }
+
+    @inline(__always)
+    private static func isPerVoiceCutoffSlot(_ entry: RTModSlot) -> Bool {
+        isPerVoiceCutoffSource(entry.source) || (entry.viaSource.map(isPerVoiceCutoffSource) ?? false)
     }
 
     @inline(__always)

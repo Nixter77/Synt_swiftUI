@@ -47,9 +47,14 @@ public struct ScalaScale: Equatable, Sendable {
 }
 
 public enum ScalaParser {
+    public static let maxFileBytes = 64 * 1024
+    public static let maxNoteCount = 1024
 
     /// Parses a Scala (.scl) formatted string into a `ScalaScale`.
     public static func parse(_ text: String) throws -> ScalaScale {
+        guard text.utf8.count <= maxFileBytes else {
+            throw ScalaParseError.invalidNoteCount("file exceeds \(maxFileBytes) bytes")
+        }
         let normalized = text
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
@@ -94,7 +99,7 @@ public enum ScalaParser {
             throw ScalaParseError.missingNoteCount
         }
 
-        guard let noteCount = Int(countLine), noteCount > 0 else {
+        guard let noteCount = Int(countLine), noteCount > 0, noteCount <= maxNoteCount else {
             throw ScalaParseError.invalidNoteCount(countLine)
         }
 
@@ -186,14 +191,12 @@ public enum ScalaParser {
 
         var table = [Double](repeating: 0.0, count: 128)
         let fallback = standard12TETTable()
+        let safeBase = max(0, min(127, baseMIDINote))
 
         for m in 0..<128 {
-            let diff = m - baseMIDINote
-            let oct = floor(Double(diff) / Double(n))
-            var deg = diff - Int(oct) * n
-            if deg < 0 {
-                deg += n
-            }
+            let diff = m - safeBase
+            let deg = ((diff % n) + n) % n
+            let oct = Double((diff - deg) / n)
 
             let periodRatio = pow(period, oct)
             let noteRatio: Double
@@ -204,7 +207,7 @@ public enum ScalaParser {
             }
 
             let freq = baseFrequency * periodRatio * noteRatio
-            table[m] = (freq.isFinite && freq > 0) ? freq : fallback[m]
+            table[m] = (freq.isFinite && freq >= 1.0 && freq <= 100_000.0) ? freq : fallback[m]
         }
 
         return table

@@ -265,22 +265,38 @@ public final class DSPMSEG {
 
     private func publishLocked(_ model: DSPMSEGModel) {
         let base = writeBank * DSPMSEGModel.maxPoints
-        let count = min(DSPMSEGModel.maxPoints, model.points.count)
+        let rawPoints = model.points.prefix(DSPMSEGModel.maxPoints).map { pt in
+            DSPMSEGPoint(
+                time: pt.time.isFinite ? max(0, min(1, pt.time)) : 0,
+                value: pt.value.isFinite ? max(-1, min(1, pt.value)) : 0,
+                curve: pt.curve.isFinite ? max(-1, min(1, pt.curve)) : 0
+            )
+        }.sorted { $0.time < $1.time }
+        let count = rawPoints.count
         for i in 0..<count {
-            times[base + i] = model.points[i].time
-            values[base + i] = model.points[i].value
-            curves[base + i] = model.points[i].curve
+            times[base + i] = rawPoints[i].time
+            values[base + i] = rawPoints[i].value
+            curves[base + i] = rawPoints[i].curve
         }
         var meta = PublishedBank()
         meta.pointCount = count
         meta.isOneShot = model.isOneShot
         meta.beats = model.syncMode == .beats
-        meta.rateHz = model.rateHz
-        meta.syncBeats = model.syncBeats
+        meta.rateHz = model.rateHz.isFinite ? max(0.01, min(100, model.rateHz)) : 1
+        meta.syncBeats = model.syncBeats.isFinite ? max(0.0625, min(32, model.syncBeats)) : 1
         meta.retrigger = model.triggerMode == .retrigger
-        meta.loopStart = model.loopStartIndex ?? -1
-        meta.loopEnd = model.loopEndIndex ?? -1
-        meta.sustain = model.sustainIndex ?? -1
+        let last = count - 1
+        if count > 0 {
+            let ls = model.loopStartIndex.map { max(0, min(last, $0)) } ?? -1
+            let le = model.loopEndIndex.map { max(0, min(last, $0)) } ?? -1
+            meta.loopStart = (ls >= 0 && le >= 0 && ls > le) ? le : ls
+            meta.loopEnd = (ls >= 0 && le >= 0 && ls > le) ? ls : le
+            meta.sustain = model.sustainIndex.map { max(0, min(last, $0)) } ?? -1
+        } else {
+            meta.loopStart = -1
+            meta.loopEnd = -1
+            meta.sustain = -1
+        }
         setMeta(meta, at: writeBank)
         let previousShared = sharedBank.exchange(writeBank | Self.hasNewDataFlag, ordering: .acquiringAndReleasing)
         writeBank = previousShared & 0x03
@@ -382,10 +398,12 @@ public final class DSPMSEG {
 
         phase += dt
 
+        let hasReleaseAfterLoop = meta.loopEnd < meta.pointCount - 1
         let loopOK = !meta.isOneShot
             && meta.loopStart >= 0
             && meta.loopEnd < meta.pointCount
             && meta.loopStart < meta.loopEnd
+            && (gate || !hasReleaseAfterLoop)
         if loopOK {
             let startTime = sampleTime(meta.loopStart, bank: bank)
             let endTime = sampleTime(meta.loopEnd, bank: bank)
@@ -417,12 +435,14 @@ public final class DSPMSEG {
     private func evaluate(at t: Float, bank: Int) -> Float {
         let count = meta(at: bank).pointCount
         guard count > 0 else { return 0 }
+        guard t.isFinite else { return sample(0, bank: bank) }
+        if count == 1 { return sample(0, bank: bank) }
         let clampedT = max(0, min(1, t))
         if clampedT <= sampleTime(0, bank: bank) { return sample(0, bank: bank) }
         if clampedT >= sampleTime(count - 1, bank: bank) { return sample(count - 1, bank: bank) }
 
         var i = 0
-        while i < count - 1 {
+        while i < count - 2 {
             if clampedT <= sampleTime(i + 1, bank: bank) { break }
             i += 1
         }
@@ -441,7 +461,8 @@ public final class DSPMSEG {
         } else {
             curvedProgress = 1 - pow(1 - normalizedProgress, 1 - 4 * c)
         }
-        return v0 + curvedProgress * (v1 - v0)
+        let out = v0 + curvedProgress * (v1 - v0)
+        return out.isFinite ? out : v0
     }
 
     @inline(__always)
